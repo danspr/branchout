@@ -9,7 +9,8 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "docker:check": "tsc --noEmit && vite build && node --check server.ts && node --check db.ts"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",

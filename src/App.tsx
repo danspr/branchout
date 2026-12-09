@@ -670,7 +670,17 @@ function AppShell() {
                 user={authUser}
                 preferences={appPreferences}
                 profileCount={founderProfiles.length}
+                ideaCount={ideas.length}
                 onChangePreferences={handleChangePreferences}
+                onWorkspaceSynced={(synced) => {
+                  setFounderProfiles(synced.founderProfiles || []);
+                  const prefs = synced.appPreferences || DEFAULT_APP_PREFERENCES;
+                  const nextLang: AppLanguage = prefs.language === 'id' ? 'id' : 'en';
+                  setAppPreferences({ ...DEFAULT_APP_PREFERENCES, ...prefs, language: nextLang });
+                  setLang(nextLang);
+                  setIdeas(synced.ideas || []);
+                  setActiveIdeaId(synced.activeIdeaId ?? null);
+                }}
                 onOpenProfileBuilder={() => setTopView('profiles')}
                 onBackHome={() => setTopView('home')}
                 onLogout={handleLogout}

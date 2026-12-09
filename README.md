@@ -14,7 +14,7 @@
 - **Gemini AI Strategist Chat**: Chat directly with Gemini AI inside any idea to ask questions, explore pivots, and add AI-suggested branches straight onto your Mind Map.
 - **Validation Q&A & Verdict Report**: Answer targeted validation questions and compile a structured report (*Works*, *Needs Pivot*, or *Does Not Work*) combining market viability with your active founder profile and skillset readiness.
 - **Business Lean Canvas**: Generate, refine with AI, edit inline, and copy a 9-block Lean Canvas as Markdown.
-- **Application Settings**: Separate settings view for AI defaults, mobile Mind Map start view, history card density, and PWA installation.
+- **Application Settings & Database Sync**: Separate settings view for AI defaults, mobile Mind Map start view, history card density, PWA installation, and **Database Sync & Backup** (checkpoint SQLite WAL to disk, export `.json` snapshots, timestamp-based file merge sync, and full workspace restore).
 
 ---
 
@@ -73,25 +73,35 @@
 
 ## Running with Docker
 
+### Pre-Build Verification & Database Sync Check
+Before building or updating the Docker image, run:
+```bash
+npm run docker:check
+```
+This verifies TypeScript types, builds the Vite frontend bundle, and validates Node 22 native syntax for `server.ts` and `db.ts`. SQLite data is stored at `DATABASE_PATH` (defaulting to `./data/branchout.db`), automatically migrates legacy `ventureatlas.db` if present, checkpoints the WAL file cleanly on shutdown/SIGTERM, and can also be synced or restored via **Settings → Database Sync & Backup**.
+
 ### Option 1: Docker Compose (Recommended)
-1. Set your Gemini API key in a `.env` file or export it in your shell:
-   ```bash
-   export GEMINI_API_KEY="your_gemini_api_key_here"
+1. Configure your `.env` file (e.g., `GEMINI_API_KEY`, `PORT=3000`, `APP_URL`, `DATABASE_PATH=./data/branchout.db`):
+   ```env
+   GEMINI_API_KEY="your_gemini_api_key_here"
+   PORT=3000
+   APP_URL="http://localhost:3000"
+   DATABASE_PATH=./data/branchout.db
    ```
-2. Build and start the container:
+2. Build and start the container (`docker compose` automatically reads `.env` for `PORT` mapping, environment variables, and database path):
    ```bash
    docker compose up -d --build
    ```
-3. Open [http://localhost:3000](http://localhost:3000).
-   - SQLite data persists in the `branchout_data` volume mounted at `/app/data`.
+3. Open `http://localhost:<PORT>` (defaults to [http://localhost:3000](http://localhost:3000)).
+   - SQLite data persists in `./data` mounted to `/app/data` across container rebuilds.
 
 ### Option 2: Plain Docker CLI
 ```bash
-docker build -t branchout .
+docker build --build-arg PORT=3000 -t branchout .
 docker run -d \
   --name branchout \
+  --env-file .env \
   -p 3000:3000 \
-  -e GEMINI_API_KEY="your_gemini_api_key_here" \
-  -v branchout_data:/app/data \
+  -v "$(pwd)/data:/app/data" \
   branchout
 ```

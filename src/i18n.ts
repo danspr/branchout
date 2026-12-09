@@ -38,6 +38,10 @@ export const TRANSLATIONS = {
       clearChatTitle: 'Clear Strategy Chat?',
       clearChatDesc:
         'All conversation messages for this idea will be permanently cleared.',
+      restoreReplaceTitle: 'Restore Backup & Replace Workspace?',
+      restoreReplaceDesc:
+        'This will overwrite your current profiles and ideas with the contents of the selected backup file.',
+      restoreReplaceConfirm: 'Restore Backup',
     },
     toast: {
       signedIn: 'Signed in successfully.',
@@ -75,6 +79,11 @@ export const TRANSLATIONS = {
       branchAddedFromChat: 'Branch added to Mind Map.',
       chatCleared: 'Strategy chat cleared.',
       settingsSaved: 'Application settings saved.',
+      dbSyncedDisk: 'Database synced cleanly to disk.',
+      syncExported: 'Workspace sync file downloaded.',
+      syncMerged: 'Workspace synced & merged successfully.',
+      syncRestored: 'Workspace restored from backup.',
+      syncInvalidFile: 'Invalid sync file. Please select a valid BranchOut sync JSON.',
     },
     nav: {
       home: 'Home',
@@ -571,6 +580,24 @@ export const TRANSLATIONS = {
         'Install BranchOut on your home screen for quick mobile brainstorming, mind mapping, and SQLite-synced idea validation.',
       saveSettings: 'Save Settings',
       discardChanges: 'Reset Changes',
+      sync: {
+        title: 'Database Sync & Backup',
+        subtitle:
+          'Keep your SQLite workspace synced across devices, local runs, or Docker rebuilds.',
+        summaryPrefix: 'Stored in SQLite',
+        profilesWord: 'profiles',
+        ideasWord: 'ideas',
+        syncDiskBtn: 'Sync Disk Now',
+        syncingDisk: 'Syncing...',
+        exportBtn: 'Export Sync File (.json)',
+        exporting: 'Exporting...',
+        mergeBtn: 'Sync & Merge File',
+        merging: 'Syncing...',
+        restoreBtn: 'Restore Backup (Replace)',
+        restoring: 'Restoring...',
+        mergeHint:
+          'Sync & Merge compares timestamps so newer edits on either side are kept without overwriting your work.',
+      },
     },
     pwa: {
       installApp: 'Install App',
@@ -860,6 +887,10 @@ export const TRANSLATIONS = {
       clearChatTitle: 'Hapus Riwayat Obrolan?',
       clearChatDesc:
         'Seluruh pesan diskusi strategi untuk ide ini akan dihapus secara permanen.',
+      restoreReplaceTitle: 'Pulihkan Backup & Ganti Workspace?',
+      restoreReplaceDesc:
+        'Tindakan ini akan menimpa seluruh profil dan ide Anda saat ini dengan isi file backup yang dipilih.',
+      restoreReplaceConfirm: 'Pulihkan Backup',
     },
     toast: {
       signedIn: 'Berhasil masuk ke akun.',
@@ -897,6 +928,11 @@ export const TRANSLATIONS = {
       branchAddedFromChat: 'Cabang ditambahkan ke Mind Map.',
       chatCleared: 'Obrolan strategi berhasil dihapus.',
       settingsSaved: 'Pengaturan aplikasi berhasil disimpan.',
+      dbSyncedDisk: 'Database berhasil disinkronkan ke penyimpanan.',
+      syncExported: 'File sinkronisasi workspace berhasil diunduh.',
+      syncMerged: 'Workspace berhasil disinkronkan & digabungkan.',
+      syncRestored: 'Workspace berhasil dipulihkan dari backup.',
+      syncInvalidFile: 'File tidak valid. Pilih file JSON sinkronisasi BranchOut yang benar.',
     },
     nav: {
       home: 'Beranda',
@@ -1394,6 +1430,24 @@ export const TRANSLATIONS = {
         'Pasang BranchOut di home screen Anda untuk brainstorming cepat, Mind Map interaktif, dan validasi ide yang tersinkron.',
       saveSettings: 'Simpan Pengaturan',
       discardChanges: 'Reset Perubahan',
+      sync: {
+        title: 'Sinkronisasi & Backup Database',
+        subtitle:
+          'Jaga data SQLite Anda tetap tersinkron antar perangkat, environment lokal, maupun saat rebuild Docker.',
+        summaryPrefix: 'Tersimpan di SQLite',
+        profilesWord: 'profil',
+        ideasWord: 'ide',
+        syncDiskBtn: 'Sinkronkan ke Disk',
+        syncingDisk: 'Menyinkronkan...',
+        exportBtn: 'Ekspor File Sync (.json)',
+        exporting: 'Mengekspor...',
+        mergeBtn: 'Sync & Gabung File',
+        merging: 'Menyinkronkan...',
+        restoreBtn: 'Pulihkan Backup (Timpa)',
+        restoring: 'Memulihkan...',
+        mergeHint:
+          'Sync & Gabung membandingkan waktu pembaruan sehingga perubahan terbaru tetap terjaga tanpa menimpa progres Anda.',
+      },
     },
     pwa: {
       installApp: 'Install Aplikasi',

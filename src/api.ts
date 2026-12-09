@@ -158,6 +158,42 @@ export async function setActiveIdeaInDb(
   });
 }
 
+export async function exportWorkspaceSync(): Promise<Record<string, unknown>> {
+  return requestJson('/api/sync/export', { method: 'GET' });
+}
+
+export async function importWorkspaceSync(params: {
+  bundle: unknown;
+  mode: 'merge' | 'replace';
+}): Promise<{
+  mode: 'merge' | 'replace';
+  syncedAt: string;
+  profilesAdded: number;
+  profilesUpdated: number;
+  ideasAdded: number;
+  ideasUpdated: number;
+  founderProfiles: NamedFounderProfile[];
+  founderProfile: FounderProfile;
+  appPreferences: AppPreferences;
+  ideas: IdeaRecord[];
+  activeIdeaId: string | null;
+}> {
+  return requestJson('/api/sync/import', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function checkpointDatabase(): Promise<{
+  ok: boolean;
+  syncedAt: string;
+  meta: { schemaVersion: number; dbFileName: string; lastSyncedAt: string };
+}> {
+  return requestJson('/api/sync/checkpoint', {
+    method: 'POST',
+  });
+}
+
 // ==================== Gemini AI Strategy APIs ====================
 
 export interface GeneratedSkillRaw {

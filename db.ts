@@ -67,14 +67,47 @@ export const DEFAULT_APP_PREFERENCES: StoredAppPreferences = {
   compactHistoryCards: false,
 };
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-fs.mkdirSync(DATA_DIR, { recursive: true });
-const DB_PATH = path.resolve(DATA_DIR, 'ventureatlas.db');
+export const SCHEMA_VERSION = 3;
+
+const rawDbPath = (process.env.DATABASE_PATH || process.env.database_path || '').trim();
+const DEFAULT_DB_PATH = path.resolve(process.cwd(), 'data', 'branchout.db');
+
+function resolveDatabasePath(input: string): string {
+  if (!input) return DEFAULT_DB_PATH;
+  const resolved = path.resolve(input);
+  const isExistingDir = fs.existsSync(resolved) && fs.statSync(resolved).isDirectory();
+  if (isExistingDir || input.endsWith('/') || input.endsWith('\\') || !path.extname(resolved)) {
+    return path.join(resolved, 'branchout.db');
+  }
+  return resolved;
+}
+
+const DB_PATH = resolveDatabasePath(rawDbPath);
+const DB_DIR = path.dirname(DB_PATH);
+const LEGACY_DB_PATH = path.resolve(DB_DIR, 'ventureatlas.db');
+
+fs.mkdirSync(DB_DIR, { recursive: true });
+
+if (!fs.existsSync(DB_PATH) && fs.existsSync(LEGACY_DB_PATH) && DB_PATH !== LEGACY_DB_PATH) {
+  try {
+    const legacyDb = new DatabaseSync(LEGACY_DB_PATH);
+    legacyDb.exec('PRAGMA busy_timeout = 5000;');
+    legacyDb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    legacyDb.exec(`VACUUM INTO '${DB_PATH.replace(/'/g, "''")}'`);
+    legacyDb.close();
+  } catch (err) {
+    console.warn('Legacy DB migration skipped:', err);
+  }
+}
 
 export const db = new DatabaseSync(DB_PATH);
 
+let lastSyncedAt = new Date().toISOString();
+
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA synchronous = NORMAL;
+  PRAGMA busy_timeout = 5000;
   PRAGMA foreign_keys = ON;
 
   CREATE TABLE IF NOT EXISTS users (
@@ -239,9 +272,38 @@ function initUserScopedTables() {
       );
     `);
   }
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
 }
 
 initUserScopedTables();
+
+export function syncDatabase(): { ok: boolean; syncedAt: string } {
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  lastSyncedAt = new Date().toISOString();
+  return { ok: true, syncedAt: lastSyncedAt };
+}
+
+export function closeDatabase(): void {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // ignore checkpoint errors during teardown
+  }
+  try {
+    db.close();
+  } catch {
+    // ignore already-closed errors
+  }
+}
+
+export function getDatabaseMeta() {
+  const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+  return {
+    schemaVersion: Number(row?.user_version ?? SCHEMA_VERSION),
+    dbFileName: path.basename(DB_PATH),
+    lastSyncedAt,
+  };
+}
 
 function safeJsonParse<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== 'string' || !raw) return fallback;
@@ -821,4 +883,283 @@ export function setActiveIdeaIdInDb(userId: string, id: string | null): void {
     `INSERT INTO app_state (user_id, key, value) VALUES (?, 'active_idea_id', ?)
      ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value`
   ).run(userId, String(id).slice(0, 128));
+}
+
+// ==================== Workspace Database Sync (Export / Merge / Restore) ====================
+
+export interface WorkspaceSyncBundle {
+  format: 'branchout-sync-v1';
+  schemaVersion: number;
+  exportedAt: string;
+  user: {
+    email: string;
+    name: string;
+  };
+  founderProfiles: StoredNamedFounderProfile[];
+  appPreferences: StoredAppPreferences;
+  ideas: StoredIdeaRecord[];
+  activeIdeaId: string | null;
+}
+
+export function exportUserWorkspaceBundle(
+  userId: string,
+  user: Pick<StoredUser, 'email' | 'name'>
+): WorkspaceSyncBundle {
+  syncDatabase();
+  const founderProfiles = getFounderProfilesFromDb(userId);
+  const appPreferences = getAppPreferencesFromDb(userId);
+  const ideas = getAllIdeasFromDb(userId);
+  const activeIdeaId = getActiveIdeaIdFromDb(userId);
+
+  return {
+    format: 'branchout-sync-v1',
+    schemaVersion: SCHEMA_VERSION,
+    exportedAt: new Date().toISOString(),
+    user: {
+      email: user.email,
+      name: user.name,
+    },
+    founderProfiles,
+    appPreferences,
+    ideas,
+    activeIdeaId,
+  };
+}
+
+function parseTimestampMs(iso: unknown): number {
+  if (typeof iso !== 'string' || !iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function importUserWorkspaceBundle(
+  userId: string,
+  rawBundle: unknown,
+  mode: 'merge' | 'replace' = 'merge'
+): {
+  mode: 'merge' | 'replace';
+  syncedAt: string;
+  profilesAdded: number;
+  profilesUpdated: number;
+  ideasAdded: number;
+  ideasUpdated: number;
+  founderProfiles: StoredNamedFounderProfile[];
+  founderProfile: StoredFounderProfile;
+  appPreferences: StoredAppPreferences;
+  ideas: StoredIdeaRecord[];
+  activeIdeaId: string | null;
+} {
+  if (!rawBundle || typeof rawBundle !== 'object') {
+    throw new Error('Invalid sync bundle format.');
+  }
+  const bundle = rawBundle as Partial<WorkspaceSyncBundle>;
+  if (bundle.format && bundle.format !== 'branchout-sync-v1') {
+    throw new Error('Unsupported sync file format.');
+  }
+
+  const incomingProfiles = Array.isArray(bundle.founderProfiles) ? bundle.founderProfiles : [];
+  const incomingIdeas = Array.isArray(bundle.ideas) ? bundle.ideas : [];
+
+  let profilesAdded = 0;
+  let profilesUpdated = 0;
+  let ideasAdded = 0;
+  let ideasUpdated = 0;
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    if (mode === 'replace') {
+      db.prepare(`DELETE FROM founder_profiles WHERE user_id = ?`).run(userId);
+      db.prepare(`DELETE FROM ideas WHERE user_id = ?`).run(userId);
+      db.prepare(`DELETE FROM app_state WHERE user_id = ? AND key = 'active_idea_id'`).run(userId);
+    }
+
+    const existingProfiles = getFounderProfilesFromDb(userId);
+    const profileMap = new Map(existingProfiles.map((p) => [p.id, p]));
+
+    const upsertProfileRaw = db.prepare(
+      `INSERT INTO founder_profiles (
+         id, user_id, name, role_label, skills_json, experience, passion, constraints,
+         is_default, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         role_label = excluded.role_label,
+         skills_json = excluded.skills_json,
+         experience = excluded.experience,
+         passion = excluded.passion,
+         constraints = excluded.constraints,
+         is_default = excluded.is_default,
+         updated_at = excluded.updated_at
+       WHERE founder_profiles.user_id = excluded.user_id`
+    );
+
+    const now = new Date().toISOString();
+    for (const rawProf of incomingProfiles) {
+      if (!rawProf || typeof rawProf !== 'object' || typeof rawProf.id !== 'string' || !rawProf.id.trim()) {
+        continue;
+      }
+      const cleanId = rawProf.id.trim().slice(0, 128);
+      const existing = profileMap.get(cleanId);
+      const incomingUpdatedAt =
+        typeof rawProf.updatedAt === 'string' && rawProf.updatedAt ? rawProf.updatedAt : now;
+
+      if (existing) {
+        if (mode === 'merge' && parseTimestampMs(incomingUpdatedAt) <= parseTimestampMs(existing.updatedAt)) {
+          continue;
+        }
+        profilesUpdated += 1;
+      } else {
+        profilesAdded += 1;
+      }
+
+      const cleanSkills = Array.isArray(rawProf.skills)
+        ? rawProf.skills.filter((s) => typeof s === 'string').map((s) => s.trim()).filter(Boolean).slice(0, 100)
+        : [];
+      const createdAt =
+        typeof rawProf.createdAt === 'string' && rawProf.createdAt ? rawProf.createdAt : incomingUpdatedAt;
+
+      upsertProfileRaw.run(
+        cleanId,
+        userId,
+        typeof rawProf.name === 'string' && rawProf.name.trim()
+          ? rawProf.name.trim().slice(0, 120)
+          : 'Founder Profile',
+        typeof rawProf.roleLabel === 'string' ? rawProf.roleLabel.trim().slice(0, 120) : '',
+        JSON.stringify(cleanSkills),
+        typeof rawProf.experience === 'string' ? rawProf.experience.slice(0, 5000) : '',
+        typeof rawProf.passion === 'string' ? rawProf.passion.slice(0, 5000) : '',
+        typeof rawProf.constraints === 'string' ? rawProf.constraints.slice(0, 5000) : '',
+        rawProf.isDefault ? 1 : 0,
+        createdAt,
+        incomingUpdatedAt
+      );
+    }
+
+    // Ensure exactly one default profile when multiple exist
+    const afterProfiles = getFounderProfilesFromDb(userId);
+    const defaultProfiles = afterProfiles.filter((p) => p.isDefault);
+    if (afterProfiles.length > 0 && defaultProfiles.length === 0) {
+      db.prepare(`UPDATE founder_profiles SET is_default = 1 WHERE id = ? AND user_id = ?`).run(
+        afterProfiles[0].id,
+        userId
+      );
+    } else if (defaultProfiles.length > 1) {
+      const keepId = defaultProfiles[0].id;
+      db.prepare(`UPDATE founder_profiles SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE user_id = ?`).run(
+        keepId,
+        userId
+      );
+    }
+
+    const existingIdeas = getAllIdeasFromDb(userId);
+    const ideaMap = new Map(existingIdeas.map((i) => [i.id, i]));
+
+    for (const rawIdea of incomingIdeas) {
+      if (
+        !rawIdea ||
+        typeof rawIdea !== 'object' ||
+        typeof rawIdea.id !== 'string' ||
+        !rawIdea.id.trim() ||
+        typeof rawIdea.title !== 'string' ||
+        !rawIdea.title.trim()
+      ) {
+        continue;
+      }
+      const cleanId = rawIdea.id.trim().slice(0, 128);
+      const existing = ideaMap.get(cleanId);
+      const incomingUpdatedAt =
+        typeof rawIdea.updatedAt === 'string' && rawIdea.updatedAt ? rawIdea.updatedAt : now;
+
+      if (existing) {
+        if (mode === 'merge' && parseTimestampMs(incomingUpdatedAt) <= parseTimestampMs(existing.updatedAt)) {
+          continue;
+        }
+        ideasUpdated += 1;
+      } else {
+        ideasAdded += 1;
+      }
+
+      upsertIdeaToDb(userId, {
+        id: cleanId,
+        title: rawIdea.title,
+        summary: typeof rawIdea.summary === 'string' ? rawIdea.summary : '',
+        targetMarket: typeof rawIdea.targetMarket === 'string' ? rawIdea.targetMarket : '',
+        createdAt:
+          typeof rawIdea.createdAt === 'string' && rawIdea.createdAt ? rawIdea.createdAt : incomingUpdatedAt,
+        updatedAt: incomingUpdatedAt,
+        userPreference:
+          rawIdea.userPreference === 'works' ||
+          rawIdea.userPreference === 'pivot' ||
+          rawIdea.userPreference === 'not_viable'
+            ? rawIdea.userPreference
+            : 'unmarked',
+        userNotes: typeof rawIdea.userNotes === 'string' ? rawIdea.userNotes : '',
+        profileContext: rawIdea.profileContext ?? null,
+        requiredSkills: Array.isArray(rawIdea.requiredSkills) ? rawIdea.requiredSkills : [],
+        mindMap:
+          rawIdea.mindMap && typeof rawIdea.mindMap === 'object'
+            ? {
+                nodes: Array.isArray(rawIdea.mindMap.nodes) ? rawIdea.mindMap.nodes : [],
+                edges: Array.isArray(rawIdea.mindMap.edges) ? rawIdea.mindMap.edges : [],
+              }
+            : { nodes: [], edges: [] },
+        qaSession:
+          rawIdea.qaSession && typeof rawIdea.qaSession === 'object'
+            ? {
+                questions: Array.isArray(rawIdea.qaSession.questions)
+                  ? rawIdea.qaSession.questions
+                  : [],
+              }
+            : { questions: [] },
+        validationReport: rawIdea.validationReport ?? null,
+        leanCanvas: rawIdea.leanCanvas ?? null,
+        chatHistory: Array.isArray(rawIdea.chatHistory) ? rawIdea.chatHistory : [],
+      });
+    }
+
+    if (bundle.appPreferences && typeof bundle.appPreferences === 'object') {
+      saveAppPreferencesToDb(userId, bundle.appPreferences);
+    }
+
+    if (typeof bundle.activeIdeaId === 'string' && bundle.activeIdeaId) {
+      const hasIdea = getIdeaByIdFromDb(userId, bundle.activeIdeaId);
+      if (hasIdea) {
+        setActiveIdeaIdInDb(userId, bundle.activeIdeaId);
+      }
+    }
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback errors
+    }
+    throw err;
+  }
+
+  const { syncedAt } = syncDatabase();
+  const founderProfiles = getFounderProfilesFromDb(userId);
+  const founderProfile = getFounderProfileFromDb(userId);
+  const appPreferences = getAppPreferencesFromDb(userId);
+  const ideas = getAllIdeasFromDb(userId);
+  let activeIdeaId = getActiveIdeaIdFromDb(userId);
+  if (activeIdeaId && !ideas.some((i) => i.id === activeIdeaId)) {
+    activeIdeaId = ideas[0]?.id ?? null;
+    setActiveIdeaIdInDb(userId, activeIdeaId);
+  }
+
+  return {
+    mode,
+    syncedAt,
+    profilesAdded,
+    profilesUpdated,
+    ideasAdded,
+    ideasUpdated,
+    founderProfiles,
+    founderProfile,
+    appPreferences,
+    ideas,
+    activeIdeaId,
+  };
 }

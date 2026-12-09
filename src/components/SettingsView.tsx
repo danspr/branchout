@@ -1,19 +1,35 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  Database,
+  Download,
   Globe,
   Layers,
+  Loader2,
   LogOut,
+  RefreshCw,
   RotateCcw,
   Sliders,
   Smartphone,
   Sparkles,
+  Upload,
   User,
   UserCog,
 } from 'lucide-react';
+import {
+  checkpointDatabase,
+  exportWorkspaceSync,
+  importWorkspaceSync,
+} from '../api';
 import { useI18n } from '../i18n';
-import type { AppPreferences, AuthUser } from '../types';
+import type {
+  AppPreferences,
+  AuthUser,
+  IdeaRecord,
+  NamedFounderProfile,
+} from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
 import { PWAInstallButton } from './PWAControls';
 import { useToast } from './ToastContext';
 
@@ -21,7 +37,14 @@ interface SettingsViewProps {
   user: AuthUser;
   preferences: AppPreferences;
   profileCount: number;
+  ideaCount: number;
   onChangePreferences: (updated: Partial<AppPreferences>) => void;
+  onWorkspaceSynced: (payload: {
+    founderProfiles: NamedFounderProfile[];
+    appPreferences: AppPreferences;
+    ideas: IdeaRecord[];
+    activeIdeaId: string | null;
+  }) => void;
   onOpenProfileBuilder: () => void;
   onBackHome: () => void;
   onLogout: () => void;
@@ -31,7 +54,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   user,
   preferences,
   profileCount,
+  ideaCount,
   onChangePreferences,
+  onWorkspaceSynced,
   onOpenProfileBuilder,
   onBackHome,
   onLogout,
@@ -39,6 +64,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const { t } = useI18n();
   const { notify } = useToast();
   const [draftPrefs, setDraftPrefs] = useState<AppPreferences>(preferences);
+  const [syncAction, setSyncAction] = useState<'disk' | 'export' | 'merge' | 'replace' | null>(
+    null
+  );
+  const [pendingRestoreBundle, setPendingRestoreBundle] = useState<unknown | null>(null);
+  const mergeFileRef = useRef<HTMLInputElement | null>(null);
+  const replaceFileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDraftPrefs(preferences);
@@ -66,6 +97,83 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleResetSettings = () => {
     setDraftPrefs(preferences);
+  };
+
+  const handleSyncDisk = async () => {
+    setSyncAction('disk');
+    try {
+      await checkpointDatabase();
+      notify(t.toast.dbSyncedDisk);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Sync failed.', 'error');
+    } finally {
+      setSyncAction(null);
+    }
+  };
+
+  const handleExportSync = async () => {
+    setSyncAction('export');
+    try {
+      const bundle = await exportWorkspaceSync();
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `branchout-sync-${dateStr}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      notify(t.toast.syncExported);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Export failed.', 'error');
+    } finally {
+      setSyncAction(null);
+    }
+  };
+
+  const runImportSync = async (bundle: unknown, mode: 'merge' | 'replace') => {
+    setSyncAction(mode);
+    try {
+      const res = await importWorkspaceSync({ bundle, mode });
+      onWorkspaceSynced({
+        founderProfiles: res.founderProfiles,
+        appPreferences: res.appPreferences,
+        ideas: res.ideas,
+        activeIdeaId: res.activeIdeaId,
+      });
+      notify(mode === 'replace' ? t.toast.syncRestored : t.toast.syncMerged);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t.toast.syncInvalidFile, 'error');
+    } finally {
+      setSyncAction(null);
+    }
+  };
+
+  const handleSyncFileSelected = async (
+    event: React.ChangeEvent<HTMLInputElement>,
+    mode: 'merge' | 'replace'
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error(t.toast.syncInvalidFile);
+      }
+      if (mode === 'replace') {
+        setPendingRestoreBundle(parsed);
+      } else {
+        await runImportSync(parsed, 'merge');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : t.toast.syncInvalidFile, 'error');
+    }
   };
 
   return (
@@ -347,6 +455,106 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </label>
       </section>
 
+      {/* Database Sync & Backup */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div className="flex items-start gap-2.5">
+            <Database className="w-4 h-4 text-blue-600 mt-1 shrink-0" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">{t.settings.sync.title}</h2>
+              <p className="text-xs text-slate-500 mt-0.5">{t.settings.sync.subtitle}</p>
+            </div>
+          </div>
+          <span className="font-mono text-xs text-slate-600 tabular-nums shrink-0">
+            {t.settings.sync.summaryPrefix}: {profileCount} {t.settings.sync.profilesWord} ·{' '}
+            {ideaCount} {t.settings.sync.ideasWord}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <button
+            type="button"
+            disabled={syncAction !== null}
+            onClick={handleSyncDisk}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors min-h-[44px]"
+          >
+            {syncAction === 'disk' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            )}
+            <span className="truncate">
+              {syncAction === 'disk' ? t.settings.sync.syncingDisk : t.settings.sync.syncDiskBtn}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={syncAction !== null}
+            onClick={handleExportSync}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors min-h-[44px]"
+          >
+            {syncAction === 'export' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+            ) : (
+              <Download className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+            )}
+            <span className="truncate">
+              {syncAction === 'export' ? t.settings.sync.exporting : t.settings.sync.exportBtn}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={syncAction !== null}
+            onClick={() => mergeFileRef.current?.click()}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 transition-colors min-h-[44px]"
+          >
+            {syncAction === 'merge' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">
+              {syncAction === 'merge' ? t.settings.sync.merging : t.settings.sync.mergeBtn}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={syncAction !== null}
+            onClick={() => replaceFileRef.current?.click()}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50/70 px-3.5 py-2.5 text-xs font-medium text-amber-900 hover:bg-amber-100/70 disabled:opacity-50 transition-colors min-h-[44px]"
+          >
+            {syncAction === 'replace' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">
+              {syncAction === 'replace' ? t.settings.sync.restoring : t.settings.sync.restoreBtn}
+            </span>
+          </button>
+        </div>
+
+        <input
+          ref={mergeFileRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={(e) => void handleSyncFileSelected(e, 'merge')}
+        />
+        <input
+          ref={replaceFileRef}
+          type="file"
+          accept="application/json,.json"
+          className="hidden"
+          onChange={(e) => void handleSyncFileSelected(e, 'replace')}
+        />
+
+        <p className="text-xs text-slate-500 leading-relaxed">{t.settings.sync.mergeHint}</p>
+      </section>
+
       {/* Installable Mobile & Desktop PWA */}
       <section className="rounded-2xl border border-slate-200 bg-slate-900 text-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -359,6 +567,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <PWAInstallButton variant="card" />
         </div>
       </section>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingRestoreBundle)}
+        title={t.confirm.restoreReplaceTitle}
+        description={t.confirm.restoreReplaceDesc}
+        confirmLabel={t.confirm.restoreReplaceConfirm}
+        loading={syncAction === 'replace'}
+        onConfirm={async () => {
+          const bundle = pendingRestoreBundle;
+          setPendingRestoreBundle(null);
+          if (bundle) {
+            await runImportSync(bundle, 'replace');
+          }
+        }}
+        onCancel={() => setPendingRestoreBundle(null)}
+      />
 
       {/* Explicit Save Settings & Reset Footer Bar */}
       <div className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:static z-20 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-md p-3.5 sm:p-5 shadow-md md:shadow-none flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">

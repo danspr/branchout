@@ -1,19 +1,20 @@
 services:
-  ventureatlas:
+  branchout:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: ventureatlas
+      args:
+        PORT: ${PORT:-3000}
+    container_name: branchout
     ports:
-      - "3000:3000"
+      - "${PORT:-3000}:${PORT:-3000}"
     environment:
-      NODE_ENV: production
-      PORT: 3000
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: ${PORT:-3000}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       APP_URL: ${APP_URL:-http://localhost:3000}
+      DATABASE_PATH: ${DATABASE_PATH:-./data/branchout.db}
     volumes:
-      - ventureatlas_data:/app/data
+      - ./data:/app/data
+    stop_grace_period: 15s
     restart: unless-stopped
-
-volumes:
-  ventureatlas_data:

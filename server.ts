@@ -6,22 +6,28 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   authenticateUserInDb,
+  closeDatabase,
   createSessionForUser,
   createUserInDb,
+  db,
   deleteFounderProfileInDb,
   deleteIdeaFromDb,
   deleteSessionByToken,
+  exportUserWorkspaceBundle,
   getActiveIdeaIdFromDb,
   getAllIdeasFromDb,
   getAppPreferencesFromDb,
+  getDatabaseMeta,
   getFounderProfileByIdFromDb,
   getFounderProfileFromDb,
   getFounderProfilesFromDb,
   getIdeaByIdFromDb,
   getUserByEmailInDb,
   getUserBySessionToken,
+  importUserWorkspaceBundle,
   saveAppPreferencesToDb,
   setActiveIdeaIdInDb,
+  syncDatabase,
   upsertFounderProfileInDb,
   upsertIdeaToDb,
   type StoredAppPreferences,
@@ -39,7 +45,7 @@ interface AuthedRequest extends express.Request {
 }
 
 const app = express();
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 function extractBearerToken(req: express.Request): string | null {
   const header = req.headers.authorization;
@@ -171,7 +177,22 @@ function parseGeminiJson<T>(raw: string | undefined, fallback: T): T {
 // ==================== Health & Authentication Endpoints ====================
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true });
+  try {
+    db.prepare('SELECT 1').get();
+    const meta = getDatabaseMeta();
+    res.json({
+      ok: true,
+      db: 'connected',
+      schemaVersion: meta.schemaVersion,
+      lastSyncedAt: meta.lastSyncedAt,
+    });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      db: 'error',
+      error: err instanceof Error ? err.message : 'Database unavailable',
+    });
+  }
 });
 
 app.post('/api/auth/register', (req, res) => {
@@ -422,6 +443,42 @@ app.put('/api/active-idea', requireAuth, (req: AuthedRequest, res) => {
       typeof activeIdeaId === 'string' && activeIdeaId ? activeIdeaId : null
     );
     res.json({ activeIdeaId: getActiveIdeaIdFromDb(userId) });
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+// ==================== Database Sync Endpoints ====================
+
+app.get('/api/sync/export', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const user = req.authUser!;
+    const bundle = exportUserWorkspaceBundle(user.id, user);
+    res.json(bundle);
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.post('/api/sync/import', requireAuth, (req: AuthedRequest, res) => {
+  try {
+    const userId = req.authUser!.id;
+    const { bundle, mode } = req.body ?? {};
+    const syncMode = mode === 'replace' ? 'replace' : 'merge';
+    const result = importUserWorkspaceBundle(userId, bundle, syncMode);
+    res.json(result);
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.post('/api/sync/checkpoint', requireAuth, (_req: AuthedRequest, res) => {
+  try {
+    const syncRes = syncDatabase();
+    res.json({
+      ...syncRes,
+      meta: getDatabaseMeta(),
+    });
   } catch (err) {
     handleApiError(res, err);
   }
@@ -1152,9 +1209,33 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`BranchOut server listening on http://0.0.0.0:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    const meta = getDatabaseMeta();
+    console.log(
+      `BranchOut server listening on http://0.0.0.0:${PORT} (DB: ${meta.dbFileName}, schema v${meta.schemaVersion})`
+    );
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, syncing database and shutting down...`);
+    const forceTimer = setTimeout(() => {
+      closeDatabase();
+      process.exit(0);
+    }, 5000);
+    forceTimer.unref();
+
+    server.close(() => {
+      closeDatabase();
+      clearTimeout(forceTimer);
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer();
