@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Check,
   CheckCircle2,
+  ChevronRight,
   ClipboardCheck,
   HelpCircle,
   Loader2,
@@ -12,47 +14,39 @@ import {
   Sparkles,
   ThumbsDown,
   ThumbsUp,
+  X,
   XCircle,
 } from 'lucide-react';
 import { compileValidationReport, generateValidationQuestions } from '../api';
+import { useI18n } from '../i18n';
 import { createId } from '../storage';
 import type {
   FounderProfile,
   IdeaRecord,
-  QuestionCategory,
   UserPreference,
   VerdictType,
 } from '../types';
+import { InfoButton } from './InfoButton';
 import { RequiredSkillsPanel } from './RequiredSkillsPanel';
-
-const Q_CATEGORY_LABEL: Record<QuestionCategory, string> = {
-  skill_fit: 'Skill & Passion Fit',
-  market: 'Market Demand',
-  execution: 'Execution Feasibility',
-  unit_economics: 'Unit Economics',
-  risk: 'Risk & Bottlenecks',
-};
+import { useToast } from './ToastContext';
 
 const VERDICT_STYLE: Record<
   VerdictType,
-  { label: string; badgeClass: string; borderClass: string; bgClass: string; icon: React.ReactNode }
+  { badgeClass: string; borderClass: string; bgClass: string; icon: React.ReactNode }
 > = {
   WORKS: {
-    label: 'Works · Strong Founder & Market Fit',
     badgeClass: 'text-emerald-800',
     borderClass: 'border-emerald-200',
     bgClass: 'bg-emerald-50/70',
     icon: <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />,
   },
   NEEDS_PIVOT: {
-    label: 'Needs Pivot · Conditional Viability',
     badgeClass: 'text-amber-800',
     borderClass: 'border-amber-200',
     bgClass: 'bg-amber-50/70',
     icon: <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0" />,
   },
   DOES_NOT_WORK: {
-    label: 'Does Not Work · High Risk or Skill Mismatch',
     badgeClass: 'text-red-800',
     borderClass: 'border-red-200',
     bgClass: 'bg-red-50/70',
@@ -77,6 +71,8 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
   onBackHome,
   onProceedToCanvas,
 }) => {
+  const { lang, t } = useI18n();
+  const { notify } = useToast();
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [loadingReport, setLoadingReport] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,21 +80,44 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
     idea?.validationReport ? 'report' : 'skills'
   );
 
+  // Explicit Save Answer draft state (desktop cards)
+  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
+
+  // Mobile full-screen Answer Question modal state (separates list from editing on mobile)
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [modalAnswerDraft, setModalAnswerDraft] = useState('');
+
+  useEffect(() => {
+    if (!idea) return;
+    setDraftAnswers((prev) => {
+      const next: Record<string, string> = {};
+      for (const q of idea.qaSession.questions) {
+        next[q.id] = prev[q.id] !== undefined ? prev[q.id] : q.answer;
+      }
+      return next;
+    });
+  }, [idea?.id, idea?.qaSession.questions.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const editingQuestion = useMemo(
+    () => idea?.qaSession.questions.find((q) => q.id === editingQuestionId) ?? null,
+    [idea, editingQuestionId]
+  );
+
   if (!idea) {
     return (
       <div className="mx-auto max-w-3xl px-4 sm:px-6 py-16 text-center">
         <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-12">
           <ClipboardCheck className="w-10 h-10 text-blue-600 mx-auto mb-4" />
-          <h2 className="text-xl sm:text-2xl font-bold text-slate-900">Select or create an idea first</h2>
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900">{t.validation.emptyTitle}</h2>
           <p className="mt-2 text-sm text-slate-600 max-w-md mx-auto">
-            Add a business idea to start the AI-guided validation Q&A and compile your founder-fit report.
+            {t.validation.emptyDesc}
           </p>
           <button
             type="button"
             onClick={onNewIdea}
             className="mt-6 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors min-h-[44px]"
           >
-            <span>Create New Idea</span>
+            <span>{t.validation.createNewIdea}</span>
           </button>
         </div>
       </div>
@@ -121,6 +140,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
         nodes: idea.mindMap.nodes,
         requiredSkills,
         existingQuestions: questions,
+        language: lang,
       });
 
       const newQuestions = res.questions.map((q) => ({
@@ -140,21 +160,39 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
         },
       });
       setActiveSubView('qa');
+      notify(t.toast.questionsGenerated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to generate validation questions.');
+      const msg = err instanceof Error ? err.message : 'Failed to generate validation questions.';
+      setError(msg);
+      notify(msg, 'error');
     } finally {
       setLoadingQuestions(false);
     }
   };
 
-  const handleAnswerChange = (questionId: string, answer: string) => {
+  const handleSaveAnswer = (questionId: string, answerText: string) => {
     onUpdateIdea({
       ...idea,
       updatedAt: new Date().toISOString(),
       qaSession: {
-        questions: questions.map((q) => (q.id === questionId ? { ...q, answer } : q)),
+        questions: questions.map((q) => (q.id === questionId ? { ...q, answer: answerText } : q)),
       },
     });
+    setDraftAnswers((prev) => ({ ...prev, [questionId]: answerText }));
+    notify(t.toast.answerSaved);
+  };
+
+  const openMobileAnswerModal = (questionId: string, currentAnswer: string) => {
+    setEditingQuestionId(questionId);
+    setModalAnswerDraft(currentAnswer);
+  };
+
+  const handleSaveModalAnswer = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingQuestion) return;
+    handleSaveAnswer(editingQuestion.id, modalAnswerDraft);
+    setEditingQuestionId(null);
+    setModalAnswerDraft('');
   };
 
   const handleCompileReport = async () => {
@@ -167,6 +205,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
         nodes: idea.mindMap.nodes,
         requiredSkills,
         questions,
+        language: lang,
       });
 
       onUpdateIdea({
@@ -178,8 +217,11 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
         },
       });
       setActiveSubView('report');
+      notify(t.toast.reportCompiled);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to compile validation report.');
+      const msg = err instanceof Error ? err.message : 'Failed to compile validation report.';
+      setError(msg);
+      notify(msg, 'error');
     } finally {
       setLoadingReport(false);
     }
@@ -191,10 +233,11 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
       userPreference: pref,
       updatedAt: new Date().toISOString(),
     });
+    notify(t.toast.preferenceUpdated);
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 sm:py-10 pb-24 md:pb-12">
+    <div className="mx-auto w-full min-w-0 max-w-6xl px-4 sm:px-6 py-6 sm:py-10 pb-24 md:pb-12">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
         <div className="min-w-0">
@@ -205,14 +248,14 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               className="inline-flex items-center gap-1 font-medium text-blue-600 hover:text-blue-700"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Ideas</span>
+              <span>{t.validation.ideas}</span>
             </button>
             <span aria-hidden="true">/</span>
-            <span>Validation</span>
+            <span>{t.validation.validation}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{answeredCount}/{questions.length} answered</span>
+            <span className="font-mono tabular-nums">{answeredCount}/{questions.length} {t.validation.answered}</span>
             <span aria-hidden="true">·</span>
-            <span>{founderProfile.skills.length} founder skills active</span>
+            <span>{founderProfile.skills.length} {t.validation.founderSkillsActive}</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 truncate">
             {idea.title}
@@ -220,40 +263,40 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
         </div>
 
         {/* Segmented Sub-View Switcher + Primary Compile Action */}
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="inline-flex items-center rounded-lg bg-slate-100 p-1 overflow-x-auto">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 shrink-0">
+          <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setActiveSubView('skills')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap min-h-[34px] ${
+              className={`px-2 sm:px-3 py-1.5 text-xs font-medium rounded-lg transition-colors text-center truncate min-h-[42px] sm:min-h-[36px] ${
                 activeSubView === 'skills'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Skillset ({skillsDoneCount}/{requiredSkills.length})
+              {t.validation.skillsetTab} ({skillsDoneCount}/{requiredSkills.length})
             </button>
             <button
               type="button"
               onClick={() => setActiveSubView('qa')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap min-h-[34px] ${
+              className={`px-2 sm:px-3 py-1.5 text-xs font-medium rounded-lg transition-colors text-center truncate min-h-[42px] sm:min-h-[36px] ${
                 activeSubView === 'qa'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Q&A ({questions.length})
+              {t.validation.qaTab} ({questions.length})
             </button>
             <button
               type="button"
               onClick={() => setActiveSubView('report')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap min-h-[34px] ${
+              className={`px-2 sm:px-3 py-1.5 text-xs font-medium rounded-lg transition-colors text-center truncate min-h-[42px] sm:min-h-[36px] ${
                 activeSubView === 'report'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Verdict Report
+              {t.validation.reportTab}
             </button>
           </div>
 
@@ -261,17 +304,17 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
             type="button"
             disabled={loadingReport}
             onClick={handleCompileReport}
-            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 min-h-[44px] sm:min-h-[40px]"
           >
             {loadingReport ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Compiling Report...</span>
+                <span>{t.validation.compiling}</span>
               </>
             ) : (
               <>
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{report ? 'Re-Compile Report' : 'Compile Validation Report'}</span>
+                <span>{report ? t.validation.recompileBtn : t.validation.compileBtn}</span>
               </>
             )}
           </button>
@@ -288,8 +331,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
       {/* Warning if Founder Profile has no skills yet */}
       {founderProfile.skills.length === 0 && (
         <div className="mt-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs sm:text-sm text-amber-900">
-          Your Founder Profile currently has no skills listed. Adding your skills, experience, and
-          passion in the <strong>Profile</strong> tab significantly improves verdict accuracy.
+          {t.validation.noSkillsWarning}
         </div>
       )}
 
@@ -307,7 +349,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               onClick={() => setActiveSubView('qa')}
               className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 transition-colors min-h-[44px]"
             >
-              <span>Continue to Validation Q&A</span>
+              <span>{t.validation.continueToQa}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -319,11 +361,14 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
         <div className="mt-8 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
-              <h2 className="text-lg font-semibold text-slate-900">
-                Targeted Refining Questions
-              </h2>
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-lg font-semibold text-slate-900">
+                  {t.validation.qaHeading}
+                </h2>
+                <InfoButton info={t.info.items.qaSection} />
+              </div>
               <p className="text-sm text-slate-600">
-                Answer Gemini’s questions to test critical assumptions before generating your verdict report.
+                {t.validation.qaDesc}
               </p>
             </div>
             <button
@@ -335,13 +380,13 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               {loadingQuestions ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                  <span>Generating Questions...</span>
+                  <span>{t.validation.generatingQuestions}</span>
                 </>
               ) : (
                 <>
                   <MessageSquarePlus className="w-4 h-4 text-blue-600" />
                   <span>
-                    {questions.length === 0 ? 'Generate Validation Questions' : 'Ask Deeper Follow-Ups'}
+                    {questions.length === 0 ? t.validation.generateQuestions : t.validation.askDeeper}
                   </span>
                 </>
               )}
@@ -352,11 +397,10 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
             <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-12 text-center">
               <HelpCircle className="w-9 h-9 text-slate-400 mx-auto mb-3" />
               <h3 className="text-base font-semibold text-slate-900">
-                No validation questions generated yet
+                {t.validation.noQuestionsTitle}
               </h3>
               <p className="mt-1.5 text-sm text-slate-600 max-w-lg mx-auto">
-                Gemini will examine your Mind Map ({idea.mindMap.nodes.length} nodes) alongside your
-                Founder Profile to ask probing questions about skill fit, unit economics, and customer reach.
+                {t.validation.noQuestionsDesc}
               </p>
               <button
                 type="button"
@@ -369,60 +413,130 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                 ) : (
                   <Sparkles className="w-4 h-4" />
                 )}
-                <span>Start AI Validation Interview</span>
+                <span>{t.validation.startInterview}</span>
               </button>
             </div>
           ) : (
             <div className="space-y-4">
-              {questions.map((q, idx) => (
-                <div
-                  key={q.id}
-                  className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6"
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mb-2">
-                    <span className="font-mono font-semibold text-slate-700">
-                      {String(idx + 1).padStart(2, '0')}. {Q_CATEGORY_LABEL[q.category]}
-                    </span>
-                    <span className={q.answer.trim() ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
-                      {q.answer.trim() ? 'Answered' : 'Pending'}
-                    </span>
-                  </div>
+              {/* Mobile Question List ONLY (tap card -> full-screen modal to answer, no inline form in list) */}
+              <div className="md:hidden space-y-3">
+                <p className="text-xs text-slate-500">{t.validation.tapToAnswerHint}</p>
+                {questions.map((q, idx) => {
+                  const hasAnswer = q.answer.trim().length > 0;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => openMobileAnswerModal(q.id, q.answer)}
+                      className="w-full text-left rounded-2xl border border-slate-200 bg-white p-4 active:scale-[0.98] transition-all flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                          <span className="font-mono font-semibold text-slate-700">
+                            {String(idx + 1).padStart(2, '0')}. {t.validation.qCategories[q.category]}
+                          </span>
+                          <span
+                            className={`font-semibold shrink-0 ${
+                              hasAnswer ? 'text-emerald-700' : 'text-amber-600'
+                            }`}
+                          >
+                            {hasAnswer ? t.validation.answeredBadge : t.validation.pendingBadge}
+                          </span>
+                        </div>
+                        <p className="text-sm font-semibold text-slate-900 leading-snug">
+                          {q.question}
+                        </p>
+                        {hasAnswer ? (
+                          <p className="mt-2 rounded-lg bg-emerald-50/70 border border-emerald-200/70 px-3 py-2 text-xs text-slate-800 line-clamp-2">
+                            {q.answer}
+                          </p>
+                        ) : (
+                          <p className="mt-1.5 text-xs text-blue-600 font-medium">
+                            {t.validation.answerQuestionTitle} →
+                          </p>
+                        )}
+                      </div>
+                      <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 mt-1" />
+                    </button>
+                  );
+                })}
+              </div>
 
-                  <h3 className="text-base font-semibold text-slate-900 leading-snug">
-                    {q.question}
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-500 leading-relaxed">
-                    Why this matters: {q.rationale}
-                  </p>
+              {/* Desktop Q&A Cards with Explicit Save Answer button (no auto-save) */}
+              <div className="hidden md:block space-y-4">
+                {questions.map((q, idx) => {
+                  const draftValue = draftAnswers[q.id] !== undefined ? draftAnswers[q.id] : q.answer;
+                  const isChanged = draftValue !== q.answer;
+                  return (
+                    <div
+                      key={q.id}
+                      className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mb-2">
+                        <span className="font-mono font-semibold text-slate-700">
+                          {String(idx + 1).padStart(2, '0')}. {t.validation.qCategories[q.category]}
+                        </span>
+                        <span className={q.answer.trim() ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
+                          {q.answer.trim() ? t.validation.answeredBadge : t.validation.pendingBadge}
+                        </span>
+                      </div>
 
-                  {q.suggestedOptions.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {q.suggestedOptions.map((opt) => (
+                      <h3 className="text-base font-semibold text-slate-900 leading-snug">
+                        {q.question}
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                        {t.validation.whyMatters}: {q.rationale}
+                      </p>
+
+                      {q.suggestedOptions.length > 0 && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          {q.suggestedOptions.map((opt) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() =>
+                                setDraftAnswers((prev) => ({ ...prev, [q.id]: opt }))
+                              }
+                              className={`rounded-lg border px-3 py-2 text-xs text-left transition-colors min-h-[40px] ${
+                                draftValue === opt
+                                  ? 'border-blue-600 bg-blue-50 text-blue-900 font-medium'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      <textarea
+                        rows={2}
+                        value={draftValue}
+                        onChange={(e) =>
+                          setDraftAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                        }
+                        placeholder={t.validation.answerPlaceholder}
+                        className="mt-3 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none leading-relaxed"
+                      />
+
+                      <div className="mt-3 flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-amber-700">
+                          {isChanged ? t.common.unsavedChanges : ''}
+                        </span>
                         <button
-                          key={opt}
                           type="button"
-                          onClick={() => handleAnswerChange(q.id, opt)}
-                          className={`rounded-lg border px-3 py-1.5 text-xs text-left transition-colors min-h-[34px] ${
-                            q.answer === opt
-                              ? 'border-blue-600 bg-blue-50 text-blue-900 font-medium'
-                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                          }`}
+                          disabled={!isChanged}
+                          onClick={() => handleSaveAnswer(q.id, draftValue)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-45 transition-colors min-h-[38px]"
                         >
-                          {opt}
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{t.validation.saveAnswer}</span>
                         </button>
-                      ))}
+                      </div>
                     </div>
-                  )}
-
-                  <textarea
-                    rows={2}
-                    value={q.answer}
-                    onChange={(e) => handleAnswerChange(q.id, e.target.value)}
-                    placeholder="Type your specific answer or tap one of the quick options above..."
-                    className="mt-3 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none leading-relaxed"
-                  />
-                </div>
-              ))}
+                  );
+                })}
+              </div>
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
                 <button
@@ -432,7 +546,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                   className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
                 >
                   <MessageSquarePlus className="w-4 h-4" />
-                  <span>Ask 4 More Deepening Questions</span>
+                  <span>{t.validation.askFourMore}</span>
                 </button>
 
                 <button
@@ -446,7 +560,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                   ) : (
                     <Sparkles className="w-4 h-4" />
                   )}
-                  <span>Compile Final Verdict Report</span>
+                  <span>{t.validation.compileFinal}</span>
                 </button>
               </div>
             </div>
@@ -461,11 +575,10 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
             <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-12 text-center">
               <ClipboardCheck className="w-10 h-10 text-slate-400 mx-auto mb-3" />
               <h3 className="text-lg font-semibold text-slate-900">
-                Validation report not compiled yet
+                {t.validation.noReportTitle}
               </h3>
               <p className="mt-1.5 text-sm text-slate-600 max-w-lg mx-auto">
-                Compile your report to get a clear Works / Needs Pivot / Does Not Work verdict
-                combining market reality with your Founder Profile.
+                {t.validation.noReportDesc}
               </p>
               <button
                 type="button"
@@ -478,7 +591,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                 ) : (
                   <Sparkles className="w-4 h-4" />
                 )}
-                <span>Compile Validation Report Now</span>
+                <span>{t.validation.compileNow}</span>
               </button>
             </div>
           ) : (
@@ -493,11 +606,14 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                   <div className="flex items-start gap-3.5">
                     {VERDICT_STYLE[report.verdict].icon}
                     <div>
-                      <p
-                        className={`text-xs font-semibold ${VERDICT_STYLE[report.verdict].badgeClass}`}
-                      >
-                        {VERDICT_STYLE[report.verdict].label}
-                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <p
+                          className={`text-xs font-semibold ${VERDICT_STYLE[report.verdict].badgeClass}`}
+                        >
+                          {t.validation.verdictLabels[report.verdict]}
+                        </p>
+                        <InfoButton info={t.info.items.verdictBanner} />
+                      </div>
                       <h2 className="mt-1 text-xl sm:text-2xl font-bold text-slate-900 text-balance">
                         {report.verdictHeadline}
                       </h2>
@@ -508,45 +624,48 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                   </div>
 
                   {/* Personal Preference Quick Mark */}
-                  <div className="shrink-0 rounded-lg border border-slate-200/80 bg-white p-3.5">
-                    <p className="text-xs font-medium text-slate-500 mb-2">
-                      Your Preference Mark
-                    </p>
-                    <div className="flex items-center gap-1.5">
+                  <div className="w-full lg:w-auto shrink-0 rounded-xl border border-slate-200/80 bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <p className="text-xs font-medium text-slate-500">
+                        {t.validation.preferenceMark}
+                      </p>
+                      <InfoButton info={t.info.items.preferenceMark} tone="subtle" />
+                    </div>
+                    <div className="grid grid-cols-3 sm:inline-flex items-center gap-1.5 w-full sm:w-auto">
                       <button
                         type="button"
                         onClick={() => handleSetPreference('works')}
-                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[34px] ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] ${
                           idea.userPreference === 'works'
                             ? 'bg-emerald-600 text-white'
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
                       >
-                        <ThumbsUp className="w-3.5 h-3.5" />
-                        <span>Works</span>
+                        <ThumbsUp className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{t.validation.works}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => handleSetPreference('pivot')}
-                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[34px] ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] ${
                           idea.userPreference === 'pivot'
                             ? 'bg-amber-600 text-white'
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
                       >
-                        <span>Pivot</span>
+                        <span className="truncate">{t.validation.pivot}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => handleSetPreference('not_viable')}
-                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[34px] ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] ${
                           idea.userPreference === 'not_viable'
                             ? 'bg-red-600 text-white'
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
                       >
-                        <ThumbsDown className="w-3.5 h-3.5" />
-                        <span>Drop</span>
+                        <ThumbsDown className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{t.validation.drop}</span>
                       </button>
                     </div>
                   </div>
@@ -556,16 +675,35 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               {/* 4-Column Score Strip */}
               <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 {[
-                  { label: 'Combined Viability', value: report.overallScore },
-                  { label: 'Skill & Passion Fit', value: report.skillFitScore },
-                  { label: 'Market Opportunity', value: report.marketViabilityScore },
-                  { label: 'Execution Readiness', value: report.executionReadinessScore },
+                  {
+                    label: t.validation.metrics.overall,
+                    value: report.overallScore,
+                    info: t.info.items.scoreOverall,
+                  },
+                  {
+                    label: t.validation.metrics.skillFit,
+                    value: report.skillFitScore,
+                    info: t.info.items.scoreSkillFit,
+                  },
+                  {
+                    label: t.validation.metrics.market,
+                    value: report.marketViabilityScore,
+                    info: t.info.items.scoreMarket,
+                  },
+                  {
+                    label: t.validation.metrics.execution,
+                    value: report.executionReadinessScore,
+                    info: t.info.items.scoreExecution,
+                  },
                 ].map((metric) => (
                   <div
                     key={metric.label}
                     className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5"
                   >
-                    <p className="text-xs font-medium text-slate-500">{metric.label}</p>
+                    <div className="flex items-start justify-between gap-1.5">
+                      <p className="text-xs font-medium text-slate-500 leading-snug">{metric.label}</p>
+                      <InfoButton info={metric.info} tone="subtle" className="-mt-0.5 -mr-1" />
+                    </div>
                     <p className="mt-1.5 font-mono text-2xl sm:text-3xl font-semibold text-slate-900 tabular-nums">
                       {metric.value}
                       <span className="text-sm font-normal text-slate-400">/100</span>
@@ -576,9 +714,12 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
 
               {/* Founder Skill Alignment */}
               <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-                <h3 className="text-lg font-semibold text-slate-900">
-                  Founder Skill & Passion Alignment
-                </h3>
+                <div className="flex items-center gap-1.5">
+                  <h3 className="text-lg font-semibold text-slate-900">
+                    {t.validation.alignmentTitle}
+                  </h3>
+                  <InfoButton info={t.info.items.skillAlignment} />
+                </div>
                 <p className="mt-1 text-sm text-slate-600">
                   {report.skillAlignmentAnalysis.founderAdvantageSummary}
                 </p>
@@ -586,7 +727,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                 <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-6 pt-5 border-t border-slate-100">
                   <div>
                     <h4 className="text-xs font-semibold text-emerald-700 mb-2.5">
-                      Matching Strengths You Bring
+                      {t.validation.strengthsTitle}
                     </h4>
                     <ul className="space-y-2">
                       {report.skillAlignmentAnalysis.matchingStrengths.map((item, i) => (
@@ -600,7 +741,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
 
                   <div>
                     <h4 className="text-xs font-semibold text-red-700 mb-2.5">
-                      Critical Skill or Resource Gaps
+                      {t.validation.gapsTitle}
                     </h4>
                     <ul className="space-y-2">
                       {report.skillAlignmentAnalysis.criticalGaps.map((item, i) => (
@@ -614,7 +755,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                 </div>
 
                 <div className="mt-5 pt-4 border-t border-slate-100">
-                  <p className="text-xs font-semibold text-slate-700">Passion Sustainability</p>
+                  <p className="text-xs font-semibold text-slate-700">{t.validation.passionSustainability}</p>
                   <p className="mt-1 text-sm text-slate-600 leading-relaxed">
                     {report.skillAlignmentAnalysis.passionSustainability}
                   </p>
@@ -624,7 +765,10 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               {/* Risk Analysis + Next Steps */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 <section className="lg:col-span-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-                  <h3 className="text-lg font-semibold text-slate-900 mb-4">Risk Analysis</h3>
+                  <div className="flex items-center gap-1.5 mb-4">
+                    <h3 className="text-lg font-semibold text-slate-900">{t.validation.riskAnalysisTitle}</h3>
+                    <InfoButton info={t.info.items.riskAnalysis} />
+                  </div>
                   <div className="divide-y divide-slate-100">
                     {report.riskAnalysis.map((r, i) => (
                       <div key={i} className="py-3.5 first:pt-0 last:pb-0">
@@ -639,11 +783,11 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                                   : 'text-slate-600'
                             }`}
                           >
-                            {r.severity} Risk
+                            {t.validation.severity[r.severity]} {t.validation.riskWord}
                           </span>
                         </div>
                         <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                          Mitigation: {r.mitigation}
+                          {t.validation.mitigation}: {r.mitigation}
                         </p>
                       </div>
                     ))}
@@ -651,9 +795,12 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                 </section>
 
                 <section className="lg:col-span-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
-                  <h3 className="text-lg font-semibold text-slate-900 mb-4">
-                    Actionable Next Steps
-                  </h3>
+                  <div className="flex items-center gap-1.5 mb-4">
+                    <h3 className="text-lg font-semibold text-slate-900">
+                      {t.validation.nextStepsTitle}
+                    </h3>
+                    <InfoButton info={t.info.items.nextSteps} />
+                  </div>
                   <div className="divide-y divide-slate-100">
                     {report.actionableNextSteps.map((s, i) => (
                       <div key={i} className="py-3.5 first:pt-0 last:pb-0">
@@ -664,7 +811,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                         </div>
                         <p className="text-sm font-medium text-slate-900">{s.step}</p>
                         <p className="mt-1 text-xs text-slate-500">
-                          Success signal: {s.expectedOutcome}
+                          {t.validation.successSignal}: {s.expectedOutcome}
                         </p>
                       </div>
                     ))}
@@ -675,9 +822,12 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               {/* Pivot Recommendations & Next Workspace CTA */}
               <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
                 <div className="space-y-2 flex-1">
-                  <h3 className="text-base font-semibold text-slate-900">
-                    Strategic Pivot Options Tailored to Your Profile
-                  </h3>
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-base font-semibold text-slate-900">
+                      {t.validation.pivotOptionsTitle}
+                    </h3>
+                    <InfoButton info={t.info.items.pivotOptions} />
+                  </div>
                   <ul className="space-y-1.5 text-sm text-slate-600">
                     {report.pivotRecommendations.map((p, i) => (
                       <li key={i} className="flex items-start gap-2">
@@ -695,12 +845,106 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                   onClick={onProceedToCanvas}
                   className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-3 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
                 >
-                  <span>Build Business Lean Canvas</span>
+                  <span>{t.validation.buildLeanCanvas}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </section>
             </>
           )}
+        </div>
+      )}
+
+      {/* Full-Screen Answer Question Modal (mobile list -> separate detail modal) */}
+      {editingQuestion && (
+        <div
+          className="fixed inset-0 z-50 flex items-stretch md:items-center justify-center bg-slate-950/50 backdrop-blur-xs md:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.validation.answerQuestionTitle}
+        >
+          <div className="w-full h-dvh md:h-auto md:max-w-lg md:max-h-[88dvh] bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl flex flex-col">
+            <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <span className="text-xs font-semibold text-blue-600">
+                  {t.validation.qCategories[editingQuestion.category]}
+                </span>
+                <h2 className="text-base font-bold text-slate-900 truncate">
+                  {t.validation.answerQuestionTitle}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingQuestionId(null)}
+                className="p-2 -mr-2 text-slate-400 hover:text-slate-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
+                aria-label={t.common.cancel}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              id="answer-question-form"
+              onSubmit={handleSaveModalAnswer}
+              className="flex-1 p-5 sm:p-6 overflow-y-auto overscroll-contain space-y-4"
+            >
+              <div>
+                <h3 className="text-base font-semibold text-slate-900 leading-snug">
+                  {editingQuestion.question}
+                </h3>
+                <p className="mt-1.5 text-xs text-slate-500 leading-relaxed">
+                  {t.validation.whyMatters}: {editingQuestion.rationale}
+                </p>
+              </div>
+
+              {editingQuestion.suggestedOptions.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {editingQuestion.suggestedOptions.map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => setModalAnswerDraft(opt)}
+                      className={`rounded-xl border px-3 py-2 text-xs text-left transition-colors min-h-[44px] ${
+                        modalAnswerDraft === opt
+                          ? 'border-blue-600 bg-blue-50 text-blue-900 font-medium'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div>
+                <textarea
+                  rows={5}
+                  autoFocus
+                  value={modalAnswerDraft}
+                  onChange={(e) => setModalAnswerDraft(e.target.value)}
+                  placeholder={t.validation.answerPlaceholder}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none leading-relaxed"
+                />
+              </div>
+            </form>
+
+            <div className="px-5 pt-4 pb-safe-footer border-t border-slate-100 bg-white grid grid-cols-2 md:flex items-center justify-end gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setEditingQuestionId(null)}
+                className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[48px] md:min-h-[42px]"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="submit"
+                form="answer-question-form"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 active:scale-[0.98] transition-all min-h-[48px] md:min-h-[42px]"
+              >
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{t.validation.saveAnswer}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

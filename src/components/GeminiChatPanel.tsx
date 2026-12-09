@@ -10,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { sendIdeaChatMessage } from '../api';
+import { useI18n } from '../i18n';
 import { createId, layoutChildNodes } from '../storage';
 import type {
   FounderProfile,
@@ -17,6 +18,9 @@ import type {
   IdeaChatSuggestedBranch,
   IdeaRecord,
 } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
+import { InfoButton } from './InfoButton';
+import { useToast } from './ToastContext';
 
 interface GeminiChatPanelProps {
   idea: IdeaRecord;
@@ -26,13 +30,6 @@ interface GeminiChatPanelProps {
   onOpenMindMap: () => void;
 }
 
-const STARTER_PROMPTS = [
-  'Can I build and test an MVP in 14 days using my current skills?',
-  'What is my biggest blind spot or missing required skill right now?',
-  'Suggest 3 low-budget customer acquisition experiments tailored to me.',
-  'How could I pivot this concept for higher margins or faster traction?',
-];
-
 export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
   idea,
   founderProfile,
@@ -40,9 +37,12 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
   onUpdateIdea,
   onOpenMindMap,
 }) => {
+  const { lang, t } = useI18n();
+  const { notify } = useToast();
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const messages = idea.chatHistory || [];
@@ -86,6 +86,7 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
         leanCanvas: idea.leanCanvas,
         history: messages.map((m) => ({ role: m.role, text: m.text })),
         message: trimmed,
+        language: lang,
       });
 
       const modelMsg: IdeaChatMessage = {
@@ -102,11 +103,12 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
         updatedAt: new Date().toISOString(),
       });
     } catch (err) {
-      setError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Unable to reach Gemini AI. Check GEMINI_API_KEY configuration.'
-      );
+          : 'Unable to reach Gemini AI. Check GEMINI_API_KEY configuration.';
+      setError(msg);
+      notify(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -139,48 +141,53 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
       },
       updatedAt: new Date().toISOString(),
     });
+    notify(t.toast.branchAddedFromChat);
   };
 
-  const handleClearChat = () => {
+  const handleConfirmClearChat = () => {
     onUpdateIdea({
       ...idea,
       chatHistory: [],
       updatedAt: new Date().toISOString(),
     });
+    setConfirmClearOpen(false);
+    notify(t.toast.chatCleared);
   };
 
   return (
-    <div className="mx-auto max-w-4xl px-4 sm:px-6 py-5 sm:py-8 pb-24 md:pb-8 flex flex-col min-h-[calc(100vh-140px)] md:min-h-[calc(100vh-88px)]">
+    <div className="mx-auto w-full min-w-0 max-w-4xl px-4 sm:px-6 py-4 sm:py-8 pb-24 md:pb-8 flex flex-col min-h-[calc(100dvh-154px)] md:min-h-[calc(100dvh-88px)]">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200">
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2 text-xs font-medium text-blue-600 mb-1">
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Interactive Gemini AI Strategist · {contextLabel}</span>
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{t.chat.kicker} · {contextLabel}</span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            Brainstorm &amp; Strategy Chat
-          </h1>
+          <div className="flex items-center gap-1.5">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+              {t.chat.title}
+            </h1>
+            <InfoButton info={t.info.items.geminiChat} />
+          </div>
           <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-            Ask Gemini AI anything about <strong>{idea.title}</strong>. Replies adapt to your
-            profile, required skills, and mind map.
+            {t.chat.subtitlePrefix} <strong>{idea.title}</strong>. {t.chat.subtitleSuffix}
           </p>
         </div>
 
         {messages.length > 0 && (
           <button
             type="button"
-            onClick={handleClearChat}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 min-h-[40px]"
+            onClick={() => setConfirmClearOpen(true)}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 min-h-[44px] sm:min-h-[40px]"
           >
             <Trash2 className="w-3.5 h-3.5 text-slate-400" />
-            <span>Clear Chat</span>
+            <span>{t.chat.clearChat}</span>
           </button>
         )}
       </div>
 
-      {/* Conversation Area */}
-      <div className="flex-1 py-5 space-y-4 overflow-y-auto">
+      {/* Conversation Area (uses single page scroll, no nested scrollbars) */}
+      <div className="flex-1 py-5 space-y-4">
         {messages.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-7 space-y-5">
             <div className="flex items-start gap-3">
@@ -189,18 +196,16 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
               </div>
               <div>
                 <h2 className="text-sm sm:text-base font-semibold text-slate-900">
-                  Start a live strategy session with Gemini AI
+                  {t.chat.emptyTitle}
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
-                  Gemini already knows your active profile ({founderProfile.skills.length} skills),
-                  mind map ({idea.mindMap.nodes.length} nodes), and required skillset checklist.
-                  Tap a starter prompt or type your own question below.
+                  {t.chat.emptyDesc}
                 </p>
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {STARTER_PROMPTS.map((prompt) => (
+              {t.chat.starterPrompts.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
@@ -223,7 +228,7 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
                   className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[92%] sm:max-w-[82%] rounded-2xl p-4 ${
+                    className={`max-w-[92%] sm:max-w-[82%] min-w-0 rounded-2xl p-4 ${
                       isUser
                         ? 'bg-slate-900 text-white'
                         : 'bg-white border border-slate-200 text-slate-900'
@@ -234,9 +239,9 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
                         isUser ? 'text-slate-300' : 'text-blue-600'
                       }`}
                     >
-                      {isUser ? 'You' : 'Gemini AI Strategist'}
+                      {isUser ? t.chat.you : t.chat.strategist}
                     </p>
-                    <div className="text-sm leading-relaxed whitespace-pre-wrap">
+                    <div className="text-sm leading-relaxed whitespace-pre-wrap break-words">
                       {msg.text}
                     </div>
 
@@ -246,14 +251,14 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
                         <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] font-semibold text-slate-500">
-                              Suggested Mind Map Branches
+                              {t.chat.suggestedBranches}
                             </span>
                             <button
                               type="button"
                               onClick={onOpenMindMap}
                               className="text-[11px] font-medium text-blue-600 hover:text-blue-700"
                             >
-                              View Map
+                              {t.chat.viewMap}
                             </button>
                           </div>
 
@@ -290,12 +295,12 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
                                     {alreadyAdded ? (
                                       <>
                                         <Check className="w-3.5 h-3.5" />
-                                        <span>On Map</span>
+                                        <span>{t.chat.onMap}</span>
                                       </>
                                     ) : (
                                       <>
                                         <Plus className="w-3.5 h-3.5" />
-                                        <span>Add to Map</span>
+                                        <span>{t.chat.addToMap}</span>
                                       </>
                                     )}
                                   </button>
@@ -314,7 +319,7 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
               <div className="flex justify-start">
                 <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 inline-flex items-center gap-2 text-xs text-slate-600">
                   <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                  <span>Gemini AI is analyzing your idea and profile...</span>
+                  <span>{t.chat.analyzing}</span>
                 </div>
               </div>
             )}
@@ -336,15 +341,15 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
           e.preventDefault();
           handleSend(input);
         }}
-        className="sticky bottom-16 md:bottom-4 bg-white rounded-2xl border border-slate-300 p-2 shadow-sm flex items-center gap-2"
+        className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:bottom-4 bg-white rounded-2xl border border-slate-300 p-2 shadow-sm flex items-center gap-2 min-w-0"
       >
         <input
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask Gemini AI about strategy, skills, pricing, or pivots..."
-          aria-label="Message Gemini AI Strategist"
-          className="flex-1 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none min-h-[44px]"
+          placeholder={t.chat.inputPlaceholder}
+          aria-label={t.chat.strategist}
+          className="flex-1 min-w-0 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none min-h-[44px]"
         />
         <button
           type="submit"
@@ -356,9 +361,17 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
           ) : (
             <Send className="w-4 h-4" />
           )}
-          <span className="hidden sm:inline">Ask Gemini</span>
+          <span className="hidden sm:inline">{t.chat.askGemini}</span>
         </button>
       </form>
+
+      <ConfirmDialog
+        isOpen={confirmClearOpen}
+        title={t.confirm.clearChatTitle}
+        description={t.confirm.clearChatDesc}
+        onConfirm={handleConfirmClearChat}
+        onCancel={() => setConfirmClearOpen(false)}
+      />
     </div>
   );
 };

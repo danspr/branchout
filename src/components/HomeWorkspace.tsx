@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
+  Check,
   ClipboardCheck,
+  Edit3,
   FolderOpen,
   Layers,
   LayoutGrid,
@@ -18,6 +20,8 @@ import {
   UserCog,
   X,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
+import { resolveFounderContextForIdea } from '../storage';
 import type {
   AppPreferences,
   AuthUser,
@@ -26,6 +30,9 @@ import type {
   NamedFounderProfile,
   UserPreference,
 } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
+import { IdeaProfilePickerModal } from './IdeaProfilePickerModal';
+import { useToast } from './ToastContext';
 
 interface HomeWorkspaceProps {
   user: AuthUser;
@@ -36,17 +43,10 @@ interface HomeWorkspaceProps {
   onNewIdea: () => void;
   onOpenIdeaTab: (id: string, tab: IdeaDetailTab) => void;
   onUpdateIdea: (updated: IdeaRecord) => void;
-  onDeleteIdea: (id: string) => void;
+  onDeleteIdea: (id: string) => Promise<void> | void;
   onLoadSample: () => Promise<void>;
   onOpenProfileBuilder: () => void;
 }
-
-const PREF_LABELS: Record<UserPreference, string> = {
-  unmarked: 'Unmarked',
-  works: 'Works for Me',
-  pivot: 'Needs Pivot',
-  not_viable: 'Not Viable',
-};
 
 export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
   user,
@@ -61,10 +61,30 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
   onLoadSample,
   onOpenProfileBuilder,
 }) => {
+  const { lang, t } = useI18n();
+  const { notify } = useToast();
   const [loadingSample, setLoadingSample] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | UserPreference>('all');
-  const [expandedNotesIds, setExpandedNotesIds] = useState<Record<string, boolean>>({});
+  const [editingProfileIdeaId, setEditingProfileIdeaId] = useState<string | null>(null);
+
+  // Separate full-screen-on-mobile Edit Note Modal (replaces inline auto-saving note inputs)
+  const [editingNoteIdeaId, setEditingNoteIdeaId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+
+  // Confirmation modal for Delete Idea
+  const [deleteTarget, setDeleteTarget] = useState<IdeaRecord | null>(null);
+  const [deletingIdea, setDeletingIdea] = useState(false);
+
+  const editingProfileIdea = useMemo(
+    () => ideas.find((i) => i.id === editingProfileIdeaId) ?? null,
+    [ideas, editingProfileIdeaId]
+  );
+
+  const editingNoteIdea = useMemo(
+    () => ideas.find((i) => i.id === editingNoteIdeaId) ?? null,
+    [ideas, editingNoteIdeaId]
+  );
 
   const profileIncomplete =
     founderProfiles.length === 0 ||
@@ -78,15 +98,22 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
       .filter((item) => {
         if (filter !== 'all' && item.userPreference !== filter) return false;
         if (!q) return true;
+        const resolved = resolveFounderContextForIdea(
+          item,
+          founderProfiles,
+          preferences.strictConstraintsInAi,
+          lang
+        );
         return (
           item.title.toLowerCase().includes(q) ||
           item.summary.toLowerCase().includes(q) ||
           item.targetMarket.toLowerCase().includes(q) ||
-          (item.profileContext?.label || '').toLowerCase().includes(q)
+          (item.profileContext?.label || '').toLowerCase().includes(q) ||
+          resolved.contextLabel.toLowerCase().includes(q)
         );
       })
       .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-  }, [ideas, search, filter]);
+  }, [ideas, search, filter, founderProfiles, preferences.strictConstraintsInAi, lang]);
 
   const counts = useMemo(
     () => ({
@@ -108,23 +135,57 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
     }
   };
 
-  const toggleNotes = (id: string) => {
-    setExpandedNotesIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const openNoteModal = (item: IdeaRecord) => {
+    setEditingNoteIdeaId(item.id);
+    setNoteDraft(item.userNotes || '');
+  };
+
+  const handleSaveNote = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingNoteIdea) return;
+    onUpdateIdea({
+      ...editingNoteIdea,
+      userNotes: noteDraft.trim(),
+      updatedAt: new Date().toISOString(),
+    });
+    notify(t.toast.noteSaved);
+    setEditingNoteIdeaId(null);
+    setNoteDraft('');
+  };
+
+  const handleSetPreference = (item: IdeaRecord, pref: UserPreference) => {
+    onUpdateIdea({
+      ...item,
+      userPreference: item.userPreference === pref ? 'unmarked' : pref,
+      updatedAt: new Date().toISOString(),
+    });
+    notify(t.toast.preferenceUpdated);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeletingIdea(true);
+    try {
+      await onDeleteIdea(deleteTarget.id);
+      setDeleteTarget(null);
+    } finally {
+      setDeletingIdea(false);
+    }
   };
 
   return (
-    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-5 sm:py-8 pb-28 md:pb-12 space-y-5 sm:space-y-6">
+    <div className="mx-auto w-full min-w-0 max-w-6xl px-4 sm:px-6 py-5 sm:py-8 pb-28 md:pb-12 space-y-5 sm:space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200">
-        <div>
+        <div className="min-w-0">
           <p className="text-xs font-medium text-blue-600 mb-1">
-            Welcome back, {user.name}
+            {t.home.welcomeBack}, {user.name}
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-            Idea History &amp; Portfolio
+            {t.home.title}
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Select any idea to open its Mind Map, Validation Report, and Lean Canvas, or start a new one.
+            {t.home.subtitle}
           </p>
         </div>
 
@@ -134,24 +195,24 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
               type="button"
               disabled={loadingSample}
               onClick={handleSample}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
             >
               {loadingSample ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
               ) : (
                 <Sparkles className="w-3.5 h-3.5 text-blue-600" />
               )}
-              <span>Try Sample Idea</span>
+              <span>{t.home.trySample}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={onNewIdea}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 min-h-[44px]"
+            className="hidden md:inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 active:scale-[0.98] transition-all whitespace-nowrap shrink-0 min-h-[44px]"
           >
             <Plus className="w-4 h-4" />
-            <span>New Idea</span>
+            <span>{t.home.newIdea}</span>
           </button>
         </div>
       </div>
@@ -173,7 +234,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
                 filter === 'all' ? 'text-slate-300' : 'text-slate-500'
               }`}
             >
-              Total Ideas
+              {t.home.totalIdeas}
             </p>
             <p className="mt-1 text-xl sm:text-2xl font-bold font-mono tabular-nums">
               {counts.all}
@@ -194,7 +255,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
                 filter === 'works' ? 'text-emerald-100' : 'text-slate-500'
               }`}
             >
-              Works for Me
+              {t.home.worksForMe}
             </p>
             <p
               className={`mt-1 text-xl sm:text-2xl font-bold font-mono tabular-nums ${
@@ -219,7 +280,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
                 filter === 'pivot' ? 'text-amber-100' : 'text-slate-500'
               }`}
             >
-              Needs Pivot
+              {t.home.needsPivot}
             </p>
             <p
               className={`mt-1 text-xl sm:text-2xl font-bold font-mono tabular-nums ${
@@ -235,8 +296,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
       {profileIncomplete && (
         <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-amber-950 leading-relaxed">
-            <strong>Founder Profile not configured yet:</strong> Build one or more profiles in
-            Profile Builder so Gemini can evaluate whether each idea fits your skills.
+            <strong>{t.home.profileIncompleteTitle}</strong> {t.home.profileIncompleteDesc}
           </p>
           <button
             type="button"
@@ -244,7 +304,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
             className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-amber-800 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
           >
             <UserCog className="w-3.5 h-3.5" />
-            <span>Open Profile Builder</span>
+            <span>{t.home.openProfileBuilder}</span>
           </button>
         </div>
       )}
@@ -257,14 +317,14 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search saved ideas, markets, or profiles..."
+            placeholder={t.home.searchPlaceholder}
             className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none min-h-[44px]"
           />
           {search && (
             <button
               type="button"
               onClick={() => setSearch('')}
-              aria-label="Clear search"
+              aria-label={t.home.clearSearch}
               className="absolute right-1.5 top-1/2 -translate-y-1/2 p-2 text-slate-400 hover:text-slate-700 min-h-[36px] min-w-[36px] flex items-center justify-center"
             >
               <X className="w-4 h-4" />
@@ -272,21 +332,21 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
           {(
             [
-              { id: 'all', label: `All (${counts.all})` },
-              { id: 'works', label: `Works (${counts.works})` },
-              { id: 'pivot', label: `Pivot (${counts.pivot})` },
-              { id: 'not_viable', label: `Drop (${counts.not_viable})` },
-              { id: 'unmarked', label: `Unmarked (${counts.unmarked})` },
+              { id: 'all', label: `${t.home.filterAll} (${counts.all})` },
+              { id: 'works', label: `${t.home.filterWorks} (${counts.works})` },
+              { id: 'pivot', label: `${t.home.filterPivot} (${counts.pivot})` },
+              { id: 'not_viable', label: `${t.home.filterDrop} (${counts.not_viable})` },
+              { id: 'unmarked', label: `${t.home.filterUnmarked} (${counts.unmarked})` },
             ] as const
           ).map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
+              className={`flex-auto sm:flex-none text-center px-3 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap min-h-[40px] ${
                 filter === tab.id
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -303,12 +363,10 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
         <div className="rounded-2xl border border-slate-200 bg-white p-10 sm:p-12 text-center">
           <FolderOpen className="w-10 h-10 text-slate-400 mx-auto mb-3" />
           <h2 className="text-base sm:text-lg font-semibold text-slate-900">
-            {ideas.length === 0 ? 'No ideas saved yet' : 'No matching ideas found'}
+            {ideas.length === 0 ? t.home.emptyTitle : t.home.emptyFilteredTitle}
           </h2>
           <p className="mt-1.5 text-sm text-slate-500 max-w-md mx-auto">
-            {ideas.length === 0
-              ? 'Click "New Idea" to start brainstorming with an interactive mind map, required skillset checklist, and Lean Canvas.'
-              : 'Try clearing your search query or switching filter tabs.'}
+            {ideas.length === 0 ? t.home.emptyDesc : t.home.emptyFilteredDesc}
           </p>
           {ideas.length === 0 && (
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
@@ -318,7 +376,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
                 className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors min-h-[44px]"
               >
                 <Plus className="w-4 h-4" />
-                <span>Create First Idea</span>
+                <span>{t.home.createFirstIdea}</span>
               </button>
               <button
                 type="button"
@@ -327,7 +385,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
                 className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
               >
                 <Sparkles className="w-4 h-4 text-blue-600" />
-                <span>Load Sample Idea</span>
+                <span>{t.home.loadSample}</span>
               </button>
             </div>
           )}
@@ -339,14 +397,23 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
             const skillsDone = (item.requiredSkills || []).filter((s) => s.userCompleted).length;
             const skillsTotal = (item.requiredSkills || []).length;
             const aiVerdictText = item.validationReport
-              ? `${item.validationReport.verdict.replace(/_/g, ' ')} (${item.validationReport.overallScore}/100)`
-              : 'Not validated';
-            const updatedStr = new Date(item.updatedAt).toLocaleDateString(undefined, {
-              month: 'short',
-              day: 'numeric',
-              year: 'numeric',
-            });
-            const showNotes = !preferences.compactHistoryCards || Boolean(expandedNotesIds[item.id]);
+              ? `${t.validation.verdictLabels[item.validationReport.verdict].split(' · ')[0]} (${item.validationReport.overallScore}/100)`
+              : t.home.notValidated;
+            const updatedStr = new Date(item.updatedAt).toLocaleDateString(
+              lang === 'id' ? 'id-ID' : 'en-US',
+              {
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+              }
+            );
+            const { contextLabel, matchedProfiles } = resolveFounderContextForIdea(
+              item,
+              founderProfiles,
+              preferences.strictConstraintsInAi,
+              lang
+            );
+            const hasNote = item.userNotes.trim().length > 0;
 
             return (
               <article
@@ -361,21 +428,29 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
                       <span>{updatedStr}</span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
-                        {item.mindMap.nodes.length} nodes
+                        {item.mindMap.nodes.length} {t.home.nodes}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">
-                        {skillsDone}/{skillsTotal} skills
+                        {skillsDone}/{skillsTotal} {t.home.skills}
                       </span>
-                      {item.profileContext?.label && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 text-blue-700 font-medium">
-                            <Layers className="w-3 h-3" />
-                            <span>{item.profileContext.label}</span>
+                      <span aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setEditingProfileIdeaId(item.id)}
+                        title={t.home.editProfilesHint}
+                        className="inline-flex items-center gap-1 rounded-md border border-blue-200/80 bg-blue-50/70 px-2 py-0.5 text-blue-700 font-medium hover:bg-blue-100/80 transition-colors max-w-full min-h-[28px]"
+                      >
+                        <Layers className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
+                          {founderProfiles.length > 0 ? contextLabel : t.home.addProfileTag}
+                        </span>
+                        {matchedProfiles.length > 1 && (
+                          <span className="font-mono text-[10px] text-blue-600 shrink-0">
+                            ({matchedProfiles.length})
                           </span>
-                        </>
-                      )}
+                        )}
+                      </button>
                       <span aria-hidden="true">·</span>
                       <span
                         className={
@@ -388,7 +463,7 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
                                 : 'text-slate-500'
                         }
                       >
-                        AI: {aiVerdictText}
+                        {t.home.aiLabel}: {aiVerdictText}
                       </span>
                     </div>
 
@@ -405,147 +480,113 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
                       {item.summary}
                     </p>
 
-                    {showNotes && (
-                      <div className="mt-3">
-                        <input
-                          type="text"
-                          value={item.userNotes}
-                          onChange={(e) =>
-                            onUpdateIdea({
-                              ...item,
-                              userNotes: e.target.value,
-                              updatedAt: new Date().toISOString(),
-                            })
-                          }
-                          placeholder="Add personal reflection or preference note..."
-                          aria-label={`Personal note for ${item.title}`}
-                          className="w-full max-w-xl rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-blue-600 focus:bg-white focus:outline-none min-h-[40px]"
-                        />
+                    {/* Read-only note preview (edits happen in full-screen modal, never inline) */}
+                    {!preferences.compactHistoryCards && hasNote && (
+                      <div className="mt-3 flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs text-slate-700">
+                        <StickyNote className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                        <p className="leading-relaxed line-clamp-2 break-words">{item.userNotes}</p>
                       </div>
                     )}
 
                     {/* Idea Detail Shortcut Buttons */}
-                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <div className="mt-4 grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={() => onOpenIdeaTab(item.id, 'mindmap')}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 active:scale-[0.98] transition-all min-h-[44px]"
+                        className="inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 active:scale-[0.98] transition-all min-h-[44px]"
                       >
-                        <Network className="w-3.5 h-3.5" />
-                        <span>Mind Map</span>
+                        <Network className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{t.home.mindMap}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenIdeaTab(item.id, 'validation')}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 active:scale-[0.98] transition-all min-h-[44px]"
+                        className="inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 active:scale-[0.98] transition-all min-h-[44px]"
                       >
-                        <ClipboardCheck className="w-3.5 h-3.5 text-blue-600" />
-                        <span>Validation</span>
+                        <ClipboardCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span className="truncate">{t.home.validation}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenIdeaTab(item.id, 'canvas')}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 active:scale-[0.98] transition-all min-h-[44px]"
+                        className="inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 active:scale-[0.98] transition-all min-h-[44px]"
                       >
-                        <LayoutGrid className="w-3.5 h-3.5 text-emerald-600" />
-                        <span>Lean Canvas</span>
+                        <LayoutGrid className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span className="truncate">{t.home.leanCanvas}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onOpenIdeaTab(item.id, 'chat')}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-xs font-medium text-blue-800 hover:bg-blue-100 active:scale-[0.98] transition-all min-h-[44px]"
+                        className="inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2 text-xs font-medium text-blue-800 hover:bg-blue-100 active:scale-[0.98] transition-all min-h-[44px]"
                       >
-                        <MessageSquare className="w-3.5 h-3.5 text-blue-600" />
-                        <span>Gemini AI</span>
+                        <MessageSquare className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span className="truncate">{t.home.geminiAi}</span>
                       </button>
 
-                      {preferences.compactHistoryCards && (
-                        <button
-                          type="button"
-                          onClick={() => toggleNotes(item.id)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 min-h-[44px]"
-                        >
-                          <StickyNote className="w-3.5 h-3.5 text-slate-500" />
-                          <span>{showNotes ? 'Hide Note' : 'Note'}</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => openNoteModal(item)}
+                        className="col-span-2 sm:col-span-1 inline-flex items-center justify-center sm:justify-start gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 min-h-[44px]"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span>{hasNote ? t.home.editNote : t.home.addNote}</span>
+                      </button>
                     </div>
                   </div>
 
                   {/* Preference Mark + Delete */}
-                  <div className="flex flex-row lg:flex-col items-center lg:items-end justify-between gap-3 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-100 shrink-0">
-                    <div>
-                      <p className="text-[11px] font-medium text-slate-500 mb-1.5 lg:text-right">
-                        Preference: {PREF_LABELS[item.userPreference]}
+                  <div className="flex flex-row lg:flex-col items-end justify-between gap-2.5 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-100 shrink-0">
+                    <div className="flex-1 min-w-0 lg:flex-initial">
+                      <p className="text-[11px] font-medium text-slate-500 mb-1.5 lg:text-right truncate">
+                        {t.home.preference}: {t.home.prefLabels[item.userPreference]}
                       </p>
-                      <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1">
+                      <div className="grid grid-cols-3 sm:inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 w-full sm:w-auto">
                         <button
                           type="button"
-                          onClick={() =>
-                            onUpdateIdea({
-                              ...item,
-                              userPreference:
-                                item.userPreference === 'works' ? 'unmarked' : 'works',
-                              updatedAt: new Date().toISOString(),
-                            })
-                          }
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[40px] ${
+                          onClick={() => handleSetPreference(item, 'works')}
+                          className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[42px] ${
                             item.userPreference === 'works'
                               ? 'bg-emerald-600 text-white'
                               : 'text-slate-700 hover:bg-white'
                           }`}
                         >
-                          <ThumbsUp className="w-3.5 h-3.5" />
-                          <span>Works</span>
+                          <ThumbsUp className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{t.home.filterWorks}</span>
                         </button>
 
                         <button
                           type="button"
-                          onClick={() =>
-                            onUpdateIdea({
-                              ...item,
-                              userPreference:
-                                item.userPreference === 'pivot' ? 'unmarked' : 'pivot',
-                              updatedAt: new Date().toISOString(),
-                            })
-                          }
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[40px] ${
+                          onClick={() => handleSetPreference(item, 'pivot')}
+                          className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[42px] ${
                             item.userPreference === 'pivot'
                               ? 'bg-amber-600 text-white'
                               : 'text-slate-700 hover:bg-white'
                           }`}
                         >
-                          <span>Pivot</span>
+                          <span className="truncate">{t.home.filterPivot}</span>
                         </button>
 
                         <button
                           type="button"
-                          onClick={() =>
-                            onUpdateIdea({
-                              ...item,
-                              userPreference:
-                                item.userPreference === 'not_viable' ? 'unmarked' : 'not_viable',
-                              updatedAt: new Date().toISOString(),
-                            })
-                          }
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[40px] ${
+                          onClick={() => handleSetPreference(item, 'not_viable')}
+                          className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 sm:px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[42px] ${
                             item.userPreference === 'not_viable'
                               ? 'bg-red-600 text-white'
                               : 'text-slate-700 hover:bg-white'
                           }`}
                         >
-                          <ThumbsDown className="w-3.5 h-3.5" />
-                          <span>Drop</span>
+                          <ThumbsDown className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{t.home.filterDrop}</span>
                         </button>
                       </div>
                     </div>
 
                     <button
                       type="button"
-                      onClick={() => onDeleteIdea(item.id)}
-                      className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-2.5 text-slate-400 hover:text-red-600 hover:border-red-200 transition-colors min-h-[44px] min-w-[44px]"
-                      aria-label={`Delete ${item.title}`}
-                      title="Delete idea"
+                      onClick={() => setDeleteTarget(item)}
+                      className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-2.5 text-slate-400 hover:text-red-600 hover:border-red-200 transition-colors min-h-[44px] min-w-[44px] shrink-0"
+                      aria-label={`${t.home.deleteIdea}: ${item.title}`}
+                      title={t.home.deleteIdea}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -556,6 +597,94 @@ export const HomeWorkspace: React.FC<HomeWorkspaceProps> = ({
           })}
         </div>
       )}
+
+      {/* Full-Screen on Mobile Note Editor Modal */}
+      {editingNoteIdea && (
+        <div
+          className="fixed inset-0 z-50 flex items-stretch md:items-center justify-center bg-slate-950/50 backdrop-blur-xs md:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.home.noteModalTitle}
+        >
+          <div className="w-full h-dvh md:h-auto md:max-w-lg md:max-h-[85dvh] bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl flex flex-col">
+            <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 truncate">
+                  {t.home.noteModalTitle}
+                </h2>
+                <p className="text-xs text-slate-500 truncate mt-0.5">{editingNoteIdea.title}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingNoteIdeaId(null)}
+                className="p-2 -mr-2 text-slate-400 hover:text-slate-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
+                aria-label={t.common.cancel}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              id="edit-note-form"
+              onSubmit={handleSaveNote}
+              className="flex-1 p-5 sm:p-6 overflow-y-auto overscroll-contain flex flex-col"
+            >
+              <label htmlFor="idea-note-textarea" className="block text-xs font-semibold text-slate-700 mb-2">
+                {t.home.note}
+              </label>
+              <textarea
+                id="idea-note-textarea"
+                rows={6}
+                autoFocus
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder={t.home.notePlaceholder}
+                className="w-full flex-1 md:flex-none rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none leading-relaxed resize-none"
+              />
+            </form>
+
+            <div className="px-5 pt-4 pb-safe-footer border-t border-slate-100 bg-white grid grid-cols-2 md:flex items-center justify-end gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setEditingNoteIdeaId(null)}
+                className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[48px] md:min-h-[42px]"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="submit"
+                form="edit-note-form"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 active:scale-[0.98] transition-all min-h-[48px] md:min-h-[42px]"
+              >
+                <Check className="w-4 h-4 shrink-0" />
+                <span>{t.home.saveNote}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <IdeaProfilePickerModal
+        isOpen={Boolean(editingProfileIdea)}
+        idea={editingProfileIdea}
+        allProfiles={founderProfiles}
+        strictConstraintsInAi={preferences.strictConstraintsInAi}
+        onClose={() => setEditingProfileIdeaId(null)}
+        onUpdateIdea={onUpdateIdea}
+        onOpenProfileBuilder={onOpenProfileBuilder}
+      />
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)}
+        title={t.confirm.deleteIdeaTitle}
+        description={t.confirm.deleteIdeaDesc}
+        itemLabel={deleteTarget?.title}
+        loading={deletingIdea}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => {
+          if (!deletingIdea) setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 };

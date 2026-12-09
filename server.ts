@@ -145,6 +145,18 @@ function formatRequiredSkillsContext(requiredSkills: unknown): string {
     .join('\n');
 }
 
+function formatLanguageDirective(language: unknown): string {
+  if (language === 'id') {
+    return [
+      'LANGUAGE REQUIREMENT: Respond in proper, natural, well-structured Bahasa Indonesia (EYD/KBBI, professional startup & business tone—avoid stiff literal or machine-translated phrasing).',
+      'TERMINOLOGY RULE: For technical, startup, or business vocabulary that sounds awkward or unnatural when translated literally into Indonesian, keep the standard English terms instead (for example: Mind Map, Node, Pivot, Verdict, Skillset, Unit Economics, MVP, Bootstrap, Workflow, Channel, Unique Value Proposition, Unfair Advantage, Revenue Streams, Cost Structure, Key Metrics, Customer Segments, Onboarding, Follow-up, Retention, Cash Flow, B2B, SaaS).',
+      'All human-readable values (labels, details, descriptions, insights, skill names, whyNeeded, questions, rationales, suggestedOptions, headlines, summaries, strengths, gaps, risks, mitigations, steps, timeframes, pivots, Lean Canvas blocks, and chat replies) MUST follow this natural Bahasa Indonesia + standard English terminology standard.',
+      'Keep JSON field names and fixed enum values exactly as required by the schema.',
+    ].join('\n');
+  }
+  return 'LANGUAGE REQUIREMENT: Respond in clear, natural English.';
+}
+
 function parseGeminiJson<T>(raw: string | undefined, fallback: T): T {
   if (!raw) return fallback;
   const cleaned = raw
@@ -419,7 +431,7 @@ app.put('/api/active-idea', requireAuth, (req: AuthedRequest, res) => {
 
 app.post('/api/ai/bootstrap-map', requireAuth, async (req, res) => {
   try {
-    const { idea, founderProfile } = req.body ?? {};
+    const { idea, founderProfile, language } = req.body ?? {};
     if (!idea?.title || !idea?.summary) {
       res.status(400).json({ error: 'Idea title and summary are required.' });
       return;
@@ -428,6 +440,8 @@ app.post('/api/ai/bootstrap-map', requireAuth, async (req, res) => {
     const ai = getGeminiClient();
     const prompt = `You are a pragmatic venture strategist and business architect.
 Analyze this business idea together with the founder's actual skills, experience, passion, and constraints.
+
+${formatLanguageDirective(language)}
 
 ${formatFounderContext(founderProfile)}
 
@@ -518,7 +532,7 @@ For each required skill provide:
 
 app.post('/api/ai/required-skills', requireAuth, async (req, res) => {
   try {
-    const { idea, founderProfile, nodes } = req.body ?? {};
+    const { idea, founderProfile, nodes, language } = req.body ?? {};
     if (!idea?.title || !idea?.summary) {
       res.status(400).json({ error: 'Idea title and summary are required.' });
       return;
@@ -531,6 +545,8 @@ app.post('/api/ai/required-skills', requireAuth, async (req, res) => {
 
     const prompt = `You are a startup operations and capability assessor.
 Identify the exact skillset required to build, launch, and operate this business idea successfully, and compare each required skill against the founder's profile.
+
+${formatLanguageDirective(language)}
 
 ${formatFounderContext(founderProfile)}
 
@@ -599,7 +615,7 @@ Generate 6-8 concrete skills required to run this business. For each skill:
 
 app.post('/api/ai/expand-node', requireAuth, async (req, res) => {
   try {
-    const { idea, founderProfile, selectedNode, allNodes, action, customPrompt } = req.body ?? {};
+    const { idea, founderProfile, selectedNode, allNodes, action, customPrompt, language } = req.body ?? {};
     if (!idea?.title || !selectedNode?.label) {
       res.status(400).json({ error: 'Idea context and selected node are required.' });
       return;
@@ -619,6 +635,8 @@ app.post('/api/ai/expand-node', requireAuth, async (req, res) => {
     };
 
     const prompt = `You are a sharp venture strategist helping a founder brainstorm on a business mind map.
+
+${formatLanguageDirective(language)}
 
 ${formatFounderContext(founderProfile)}
 
@@ -680,7 +698,7 @@ Avoid duplicating existing nodes. Keep labels crisp (3-6 words) and details prac
 
 app.post('/api/ai/generate-questions', requireAuth, async (req, res) => {
   try {
-    const { idea, founderProfile, nodes, requiredSkills, existingQuestions } = req.body ?? {};
+    const { idea, founderProfile, nodes, requiredSkills, existingQuestions, language } = req.body ?? {};
     if (!idea?.title) {
       res.status(400).json({ error: 'Idea context is required.' });
       return;
@@ -699,6 +717,8 @@ app.post('/api/ai/generate-questions', requireAuth, async (req, res) => {
         : 'None yet.';
 
     const prompt = `You are a rigorous venture validation advisor. Your goal is to determine whether this business idea WILL WORK OR NOT specifically for THIS founder based on their skills, experience, passion, constraints, and which required skills they have marked DONE vs MISSING.
+
+${formatLanguageDirective(language)}
 
 ${formatFounderContext(founderProfile)}
 
@@ -765,7 +785,7 @@ Do not repeat prior questions. For each question, include:
 
 app.post('/api/ai/compile-report', requireAuth, async (req, res) => {
   try {
-    const { idea, founderProfile, nodes, requiredSkills, questions } = req.body ?? {};
+    const { idea, founderProfile, nodes, requiredSkills, questions, language } = req.body ?? {};
     if (!idea?.title) {
       res.status(400).json({ error: 'Idea context is required.' });
       return;
@@ -784,6 +804,8 @@ app.post('/api/ai/compile-report', requireAuth, async (req, res) => {
         : 'No Q&A answers provided yet.';
 
     const prompt = `You are a blunt, analytical venture committee lead. Evaluate whether this business idea WORKS OR NOT when combined with the founder's actual skills, experience, passion, constraints, and their Required Skillset completion checklist.
+
+${formatLanguageDirective(language)}
 
 CRITICAL REQUIREMENT: Your verdict and scores MUST explicitly combine market viability WITH founder-skill suitability and which required skills are DONE vs MISSING. Even a strong market idea must be rated NEEDS_PIVOT or DOES_NOT_WORK if critical required skills are marked MISSING/NOT DONE without a realistic path to bridge them—or highlight exactly how their completed skills/passion make it viable.
 
@@ -900,7 +922,7 @@ Deliver a comprehensive, honest, structured validation report:
 
 app.post('/api/ai/lean-canvas', requireAuth, async (req, res) => {
   try {
-    const { idea, founderProfile, nodes, requiredSkills, validationReport, currentCanvas, refineInstruction } = req.body ?? {};
+    const { idea, founderProfile, nodes, requiredSkills, validationReport, currentCanvas, refineInstruction, language } = req.body ?? {};
     if (!idea?.title) {
       res.status(400).json({ error: 'Idea context is required.' });
       return;
@@ -922,6 +944,8 @@ app.post('/api/ai/lean-canvas', requireAuth, async (req, res) => {
 
     const prompt = `You are a Lean Startup strategist creating a sharp, actionable 9-block Business Lean Canvas (Ash Maurya framework).
 Ground the Solution, Channels, Cost Structure, and especially the Unfair Advantage directly in the founder's real skills, completed skillset checklist, experience, passion, and constraints.
+
+${formatLanguageDirective(language)}
 
 ${formatFounderContext(founderProfile)}
 
@@ -995,6 +1019,7 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
       leanCanvas,
       history,
       message,
+      language,
     } = req.body ?? {};
 
     if (!idea?.title || typeof message !== 'string' || !message.trim()) {
@@ -1018,8 +1043,10 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
       ? `Lean Canvas UVP: ${leanCanvas.uniqueValueProposition || 'N/A'} | Unfair Advantage: ${leanCanvas.unfairAdvantage || 'N/A'}`
       : 'Lean Canvas not generated yet.';
 
-    const systemInstruction = `You are VentureAtlas Gemini Strategist, a practical, candid startup advisor interacting directly with a founder.
+    const systemInstruction = `You are BranchOut Gemini Strategist, a practical, candid startup advisor interacting directly with a founder.
 Always ground every answer in the founder's specific skills, experience, passion, and constraints combined with their business idea.
+
+${formatLanguageDirective(language)}
 
 ${formatFounderContext(founderProfile)}
 
@@ -1126,7 +1153,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`VentureAtlas server listening on http://0.0.0.0:${PORT}`);
+    console.log(`BranchOut server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

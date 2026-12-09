@@ -1,9 +1,47 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
-  <rect width="512" height="512" rx="112" fill="#0F172A"/>
-  <path d="M256 256L154 176M256 256L364 172M256 256L164 344M256 256L358 340" stroke="#60A5FA" stroke-width="18" stroke-linecap="round"/>
-  <circle cx="154" cy="176" r="28" fill="#1E293B" stroke="#93C5FD" stroke-width="12"/>
-  <circle cx="364" cy="172" r="28" fill="#1E293B" stroke="#93C5FD" stroke-width="12"/>
-  <circle cx="164" cy="344" r="28" fill="#1E293B" stroke="#34D399" stroke-width="12"/>
-  <circle cx="358" cy="340" r="28" fill="#1E293B" stroke="#93C5FD" stroke-width="12"/>
-  <circle cx="256" cy="256" r="48" fill="#2563EB" stroke="#FFFFFF" stroke-width="14"/>
+  <defs>
+    <linearGradient id="bo-bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E293B"/>
+    </linearGradient>
+    <linearGradient id="bo-trunk" x1="256" y1="388" x2="256" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App Icon Frame -->
+  <rect width="512" height="512" rx="116" fill="url(#bo-bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="100" stroke="#334155" stroke-width="4" stroke-opacity="0.6"/>
+
+  <!-- Subtle Mind-Map Grid Dots -->
+  <circle cx="112" cy="112" r="4" fill="#475569" opacity="0.45"/>
+  <circle cx="400" cy="112" r="4" fill="#475569" opacity="0.45"/>
+  <circle cx="112" cy="400" r="4" fill="#475569" opacity="0.45"/>
+  <circle cx="400" cy="400" r="4" fill="#475569" opacity="0.45"/>
+
+  <!-- Root Trunk to Central Hub -->
+  <path d="M256 414V316" stroke="#3B82F6" stroke-width="24" stroke-linecap="round"/>
+
+  <!-- Branching Curves (Core Idea Branching Out) -->
+  <path d="M256 316C256 244 256 196 256 128" stroke="url(#bo-trunk)" stroke-width="22" stroke-linecap="round"/>
+  <path d="M256 310C220 270 156 264 134 198" stroke="#60A5FA" stroke-width="20" stroke-linecap="round"/>
+  <path d="M256 310C292 270 356 264 378 198" stroke="#38BDF8" stroke-width="20" stroke-linecap="round"/>
+  <path d="M204 248C170 250 132 284 122 320" stroke="#60A5FA" stroke-width="14" stroke-linecap="round" stroke-opacity="0.8"/>
+  <path d="M308 248C342 250 380 284 390 320" stroke="#34D399" stroke-width="14" stroke-linecap="round" stroke-opacity="0.85"/>
+
+  <!-- Secondary Leaf/Sub-Branch Nodes -->
+  <circle cx="122" cy="324" r="22" fill="#0F172A" stroke="#60A5FA" stroke-width="10"/>
+  <circle cx="390" cy="324" r="22" fill="#0F172A" stroke="#34D399" stroke-width="10"/>
+
+  <!-- Primary Outer Strategy Nodes -->
+  <circle cx="134" cy="188" r="32" fill="#1E293B" stroke="#60A5FA" stroke-width="14"/>
+  <circle cx="378" cy="188" r="32" fill="#1E293B" stroke="#38BDF8" stroke-width="14"/>
+
+  <!-- Crown Growth Node -->
+  <circle cx="256" cy="114" r="38" fill="#10B981" stroke="#ECFDF5" stroke-width="12"/>
+
+  <!-- Central Founder Core Node -->
+  <circle cx="256" cy="318" r="46" fill="#2563EB" stroke="#FFFFFF" stroke-width="14"/>
+  <circle cx="256" cy="318" r="14" fill="#FFFFFF"/>
 </svg>

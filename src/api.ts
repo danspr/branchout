@@ -1,4 +1,6 @@
+import { loadCachedLanguage } from './storage';
 import type {
+  AppLanguage,
   AppPreferences,
   AuthUser,
   FounderProfile,
@@ -168,14 +170,15 @@ export interface GeneratedSkillRaw {
 
 export async function bootstrapMindMap(
   idea: Pick<IdeaRecord, 'title' | 'summary' | 'targetMarket'>,
-  founderProfile: FounderProfile
+  founderProfile: FounderProfile,
+  language: AppLanguage = loadCachedLanguage()
 ): Promise<{
   nodes: { label: string; details: string; category: NodeCategory }[];
   requiredSkills: GeneratedSkillRaw[];
 }> {
   return requestJson('/api/ai/bootstrap-map', {
     method: 'POST',
-    body: JSON.stringify({ idea, founderProfile }),
+    body: JSON.stringify({ idea, founderProfile, language }),
   });
 }
 
@@ -183,12 +186,13 @@ export async function generateRequiredSkills(params: {
   idea: Pick<IdeaRecord, 'title' | 'summary' | 'targetMarket'>;
   founderProfile: FounderProfile;
   nodes: MindMapNode[];
+  language?: AppLanguage;
 }): Promise<{
   requiredSkills: GeneratedSkillRaw[];
 }> {
   return requestJson('/api/ai/required-skills', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, language: params.language ?? loadCachedLanguage() }),
   });
 }
 
@@ -199,13 +203,14 @@ export async function expandMindMapNode(params: {
   allNodes: MindMapNode[];
   action: 'expand' | 'leverage_skills' | 'pivot' | 'stress_test' | 'custom';
   customPrompt?: string;
+  language?: AppLanguage;
 }): Promise<{
   strategicInsight: string;
   children: { label: string; details: string; category: NodeCategory }[];
 }> {
   return requestJson('/api/ai/expand-node', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, language: params.language ?? loadCachedLanguage() }),
   });
 }
 
@@ -215,6 +220,7 @@ export async function generateValidationQuestions(params: {
   nodes: MindMapNode[];
   requiredSkills: RequiredSkillItem[];
   existingQuestions: ValidationQuestion[];
+  language?: AppLanguage;
 }): Promise<{
   questions: {
     question: string;
@@ -225,7 +231,7 @@ export async function generateValidationQuestions(params: {
 }> {
   return requestJson('/api/ai/generate-questions', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, language: params.language ?? loadCachedLanguage() }),
   });
 }
 
@@ -235,10 +241,11 @@ export async function compileValidationReport(params: {
   nodes: MindMapNode[];
   requiredSkills: RequiredSkillItem[];
   questions: ValidationQuestion[];
+  language?: AppLanguage;
 }): Promise<Omit<ValidationReport, 'generatedAt'>> {
   return requestJson('/api/ai/compile-report', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, language: params.language ?? loadCachedLanguage() }),
   });
 }
 
@@ -250,10 +257,11 @@ export async function generateLeanCanvas(params: {
   validationReport: ValidationReport | null;
   currentCanvas?: LeanCanvasModel | null;
   refineInstruction?: string;
+  language?: AppLanguage;
 }): Promise<Omit<LeanCanvasModel, 'generatedAt'>> {
   return requestJson('/api/ai/lean-canvas', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, language: params.language ?? loadCachedLanguage() }),
   });
 }
 
@@ -266,12 +274,13 @@ export async function sendIdeaChatMessage(params: {
   leanCanvas: LeanCanvasModel | null;
   history: Pick<IdeaChatMessage, 'role' | 'text'>[];
   message: string;
+  language?: AppLanguage;
 }): Promise<{
   reply: string;
   suggestedBranches: IdeaChatSuggestedBranch[];
 }> {
   return requestJson('/api/ai/chat', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, language: params.language ?? loadCachedLanguage() }),
   });
 }

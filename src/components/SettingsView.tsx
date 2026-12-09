@@ -1,17 +1,21 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  Globe,
   Layers,
   LogOut,
+  RotateCcw,
   Sliders,
   Smartphone,
   Sparkles,
   User,
   UserCog,
 } from 'lucide-react';
+import { useI18n } from '../i18n';
 import type { AppPreferences, AuthUser } from '../types';
 import { PWAInstallButton } from './PWAControls';
+import { useToast } from './ToastContext';
 
 interface SettingsViewProps {
   user: AuthUser;
@@ -32,12 +36,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onBackHome,
   onLogout,
 }) => {
-  const [savedNotice, setSavedNotice] = useState(false);
+  const { t } = useI18n();
+  const { notify } = useToast();
+  const [draftPrefs, setDraftPrefs] = useState<AppPreferences>(preferences);
 
-  const updatePref = <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => {
-    onChangePreferences({ [key]: value });
-    setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 1600);
+  useEffect(() => {
+    setDraftPrefs(preferences);
+  }, [preferences]);
+
+  const isDirty = useMemo(
+    () =>
+      draftPrefs.language !== preferences.language ||
+      draftPrefs.defaultProfileMode !== preferences.defaultProfileMode ||
+      draftPrefs.defaultAutoExpand !== preferences.defaultAutoExpand ||
+      draftPrefs.strictConstraintsInAi !== preferences.strictConstraintsInAi ||
+      draftPrefs.defaultMobileMapView !== preferences.defaultMobileMapView ||
+      draftPrefs.compactHistoryCards !== preferences.compactHistoryCards,
+    [draftPrefs, preferences]
+  );
+
+  const updateDraft = <K extends keyof AppPreferences>(key: K, value: AppPreferences[K]) => {
+    setDraftPrefs((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSaveSettings = () => {
+    onChangePreferences(draftPrefs);
+    notify(t.toast.settingsSaved);
+  };
+
+  const handleResetSettings = () => {
+    setDraftPrefs(preferences);
   };
 
   return (
@@ -51,22 +79,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 hover:text-blue-700 mb-2 min-h-[32px]"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Idea History</span>
+            <span>{t.settings.backToHistory}</span>
           </button>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">
-            Application Settings
+            {t.settings.title}
           </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Configure default AI evaluation behavior, mobile workspace layout, and account preferences.
-          </p>
+          <p className="mt-1 text-sm text-slate-600">{t.settings.subtitle}</p>
         </div>
 
-        {savedNotice && (
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 shrink-0">
+        <div className="hidden sm:flex items-center gap-2 shrink-0">
+          {isDirty && (
+            <span className="text-xs font-medium text-amber-700">
+              {t.common.unsavedChanges}
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={!isDirty}
+            onClick={handleSaveSettings}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-45 transition-colors min-h-[40px]"
+          >
             <Check className="w-3.5 h-3.5" />
-            Preferences saved
-          </span>
-        )}
+            <span>{t.settings.saveSettings}</span>
+          </button>
+        </div>
       </div>
 
       {/* Account Card */}
@@ -78,21 +114,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 text-xs text-slate-500">
               <User className="w-3.5 h-3.5" />
-              <span>Signed In Account</span>
+              <span>{t.settings.signedInAccount}</span>
             </div>
             <p className="text-base font-semibold text-slate-900 truncate">{user.name}</p>
             <p className="text-xs text-slate-500 truncate">{user.email}</p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 w-full sm:w-auto shrink-0">
           <button
             type="button"
             onClick={onOpenProfileBuilder}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
           >
-            <UserCog className="w-4 h-4 text-blue-600" />
-            <span>Profile Builder ({profileCount})</span>
+            <UserCog className="w-4 h-4 text-blue-600 shrink-0" />
+            <span className="truncate">
+              {t.settings.profileBuilder} ({profileCount})
+            </span>
           </button>
 
           <button
@@ -100,8 +138,59 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onClick={onLogout}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-100 transition-colors min-h-[44px]"
           >
-            <LogOut className="w-4 h-4" />
-            <span>Log Out</span>
+            <LogOut className="w-4 h-4 shrink-0" />
+            <span className="truncate">{t.settings.logout}</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Language Selector */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+          <Globe className="w-4 h-4 text-blue-600" />
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              {t.settings.languageSectionTitle}
+            </h2>
+            <p className="text-xs text-slate-500">{t.settings.languageSectionDesc}</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => updateDraft('language', 'en')}
+            className={`rounded-xl border p-4 text-left transition-all min-h-[76px] ${
+              draftPrefs.language === 'en'
+                ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600/20'
+                : 'border-slate-200 bg-white hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-slate-900">English</p>
+              {draftPrefs.language === 'en' && (
+                <Check className="w-4 h-4 text-blue-600 shrink-0" />
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600">{t.settings.langEnglishDesc}</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => updateDraft('language', 'id')}
+            className={`rounded-xl border p-4 text-left transition-all min-h-[76px] ${
+              draftPrefs.language === 'id'
+                ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600/20'
+                : 'border-slate-200 bg-white hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-slate-900">Bahasa Indonesia</p>
+              {draftPrefs.language === 'id' && (
+                <Check className="w-4 h-4 text-blue-600 shrink-0" />
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-slate-600">{t.settings.langIndonesianDesc}</p>
           </button>
         </div>
       </section>
@@ -110,54 +199,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5">
         <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
           <Sparkles className="w-4 h-4 text-blue-600" />
-          <h2 className="text-base font-semibold text-slate-900">
-            AI Brainstorming &amp; Validation Preferences
-          </h2>
+          <h2 className="text-base font-semibold text-slate-900">{t.settings.aiSectionTitle}</h2>
         </div>
 
         {/* Default Profile Mode */}
         <div className="space-y-2.5">
           <div>
-            <p className="text-sm font-medium text-slate-900">
-              Default Profile Selection for New Ideas
-            </p>
-            <p className="text-xs text-slate-500">
-              Choose whether new ideas default to your primary profile or combine every profile you built.
-            </p>
+            <p className="text-sm font-medium text-slate-900">{t.settings.defaultProfileTitle}</p>
+            <p className="text-xs text-slate-500">{t.settings.defaultProfileDesc}</p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <button
               type="button"
-              onClick={() => updatePref('defaultProfileMode', 'single')}
+              onClick={() => updateDraft('defaultProfileMode', 'single')}
               className={`rounded-xl border p-4 text-left transition-all min-h-[76px] ${
-                preferences.defaultProfileMode === 'single'
+                draftPrefs.defaultProfileMode === 'single'
                   ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600/20'
                   : 'border-slate-200 bg-white hover:bg-slate-50'
               }`}
             >
-              <p className="text-sm font-semibold text-slate-900">Use Default Profile</p>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Start with your marked default persona (you can switch per idea).
-              </p>
+              <p className="text-sm font-semibold text-slate-900">{t.settings.useDefaultTitle}</p>
+              <p className="mt-0.5 text-xs text-slate-600">{t.settings.useDefaultDesc}</p>
             </button>
 
             <button
               type="button"
-              onClick={() => updatePref('defaultProfileMode', 'combine_all')}
+              onClick={() => updateDraft('defaultProfileMode', 'combine_all')}
               className={`rounded-xl border p-4 text-left transition-all min-h-[76px] ${
-                preferences.defaultProfileMode === 'combine_all'
+                draftPrefs.defaultProfileMode === 'combine_all'
                   ? 'border-blue-600 bg-blue-50/70 ring-1 ring-blue-600/20'
                   : 'border-slate-200 bg-white hover:bg-slate-50'
               }`}
             >
               <div className="flex items-center gap-1.5">
                 <Layers className="w-4 h-4 text-blue-600" />
-                <p className="text-sm font-semibold text-slate-900">Combine All Profiles</p>
+                <p className="text-sm font-semibold text-slate-900">{t.settings.combineAllTitle}</p>
               </div>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Automatically merge all your saved skills, experience, and passions.
-              </p>
+              <p className="mt-0.5 text-xs text-slate-600">{t.settings.combineAllDesc}</p>
             </button>
           </div>
         </div>
@@ -166,17 +245,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="divide-y divide-slate-100 border-t border-slate-100">
           <label className="flex items-center justify-between gap-4 py-4 cursor-pointer min-h-[60px]">
             <div>
-              <p className="text-sm font-medium text-slate-900">
-                Auto-map Mind Map &amp; Required Skills on Creation
-              </p>
-              <p className="text-xs text-slate-500">
-                Pre-check the Gemini auto-generation option whenever you start a new idea.
-              </p>
+              <p className="text-sm font-medium text-slate-900">{t.settings.autoMapTitle}</p>
+              <p className="text-xs text-slate-500">{t.settings.autoMapDesc}</p>
             </div>
             <input
               type="checkbox"
-              checked={preferences.defaultAutoExpand}
-              onChange={(e) => updatePref('defaultAutoExpand', e.target.checked)}
+              checked={draftPrefs.defaultAutoExpand}
+              onChange={(e) => updateDraft('defaultAutoExpand', e.target.checked)}
               className="h-5 w-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
             />
           </label>
@@ -184,16 +259,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <label className="flex items-center justify-between gap-4 py-4 cursor-pointer min-h-[60px]">
             <div>
               <p className="text-sm font-medium text-slate-900">
-                Enforce Time &amp; Budget Constraints in AI Verdicts
+                {t.settings.strictConstraintsTitle}
               </p>
-              <p className="text-xs text-slate-500">
-                Strictly weigh your weekly hours and budget limits when scoring feasibility.
-              </p>
+              <p className="text-xs text-slate-500">{t.settings.strictConstraintsDesc}</p>
             </div>
             <input
               type="checkbox"
-              checked={preferences.strictConstraintsInAi}
-              onChange={(e) => updatePref('strictConstraintsInAi', e.target.checked)}
+              checked={draftPrefs.strictConstraintsInAi}
+              onChange={(e) => updateDraft('strictConstraintsInAi', e.target.checked)}
               className="h-5 w-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
             />
           </label>
@@ -205,55 +278,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
           <Smartphone className="w-4 h-4 text-blue-600" />
           <h2 className="text-base font-semibold text-slate-900">
-            Mobile &amp; Interface Preferences
+            {t.settings.mobileSectionTitle}
           </h2>
         </div>
 
         <div className="space-y-2.5">
           <div>
             <p className="text-sm font-medium text-slate-900">
-              Default Mobile Mind Map View
+              {t.settings.defaultMobileViewTitle}
             </p>
-            <p className="text-xs text-slate-500">
-              Choose how Mind Maps open first on phone screens.
-            </p>
+            <p className="text-xs text-slate-500">{t.settings.defaultMobileViewDesc}</p>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
-              onClick={() => updatePref('defaultMobileMapView', 'canvas')}
+              onClick={() => updateDraft('defaultMobileMapView', 'canvas')}
               className={`rounded-xl border p-3.5 text-left transition-all min-h-[64px] ${
-                preferences.defaultMobileMapView === 'canvas'
+                draftPrefs.defaultMobileMapView === 'canvas'
                   ? 'border-slate-900 bg-slate-900 text-white'
                   : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
               }`}
             >
-              <p className="text-xs sm:text-sm font-semibold">Interactive Canvas</p>
+              <p className="text-xs sm:text-sm font-semibold">{t.settings.canvasTitle}</p>
               <p
                 className={`mt-0.5 text-[11px] ${
-                  preferences.defaultMobileMapView === 'canvas' ? 'text-slate-300' : 'text-slate-500'
+                  draftPrefs.defaultMobileMapView === 'canvas' ? 'text-slate-300' : 'text-slate-500'
                 }`}
               >
-                Touch pan &amp; zoom nodes
+                {t.settings.canvasDesc}
               </p>
             </button>
 
             <button
               type="button"
-              onClick={() => updatePref('defaultMobileMapView', 'list')}
+              onClick={() => updateDraft('defaultMobileMapView', 'list')}
               className={`rounded-xl border p-3.5 text-left transition-all min-h-[64px] ${
-                preferences.defaultMobileMapView === 'list'
+                draftPrefs.defaultMobileMapView === 'list'
                   ? 'border-slate-900 bg-slate-900 text-white'
                   : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
               }`}
             >
-              <p className="text-xs sm:text-sm font-semibold">Branch List</p>
+              <p className="text-xs sm:text-sm font-semibold">{t.settings.branchListTitle}</p>
               <p
                 className={`mt-0.5 text-[11px] ${
-                  preferences.defaultMobileMapView === 'list' ? 'text-slate-300' : 'text-slate-500'
+                  draftPrefs.defaultMobileMapView === 'list' ? 'text-slate-300' : 'text-slate-500'
                 }`}
               >
-                One-handed card outline
+                {t.settings.branchListDesc}
               </p>
             </button>
           </div>
@@ -263,16 +334,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="flex items-start gap-2.5">
             <Sliders className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
             <div>
-              <p className="text-sm font-medium text-slate-900">Compact Idea History Cards</p>
-              <p className="text-xs text-slate-500">
-                Hide personal note fields on the Home list until you open an idea.
-              </p>
+              <p className="text-sm font-medium text-slate-900">{t.settings.compactCardsTitle}</p>
+              <p className="text-xs text-slate-500">{t.settings.compactCardsDesc}</p>
             </div>
           </div>
           <input
             type="checkbox"
-            checked={preferences.compactHistoryCards}
-            onChange={(e) => updatePref('compactHistoryCards', e.target.checked)}
+            checked={draftPrefs.compactHistoryCards}
+            onChange={(e) => updateDraft('compactHistoryCards', e.target.checked)}
             className="h-5 w-5 rounded border-slate-300 text-blue-600 focus:ring-blue-600 shrink-0"
           />
         </label>
@@ -281,16 +350,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* Installable Mobile & Desktop PWA */}
       <section className="rounded-2xl border border-slate-200 bg-slate-900 text-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h3 className="text-sm font-semibold text-white">Installable Mobile &amp; Desktop PWA</h3>
+          <h3 className="text-sm font-semibold text-white">{t.settings.pwaTitle}</h3>
           <p className="mt-1 text-xs text-slate-300 leading-relaxed max-w-lg">
-            Install VentureAtlas on your home screen for quick mobile brainstorming, mind mapping,
-            and SQLite-synced idea validation.
+            {t.settings.pwaDesc}
           </p>
         </div>
         <div className="shrink-0">
           <PWAInstallButton variant="card" />
         </div>
       </section>
+
+      {/* Explicit Save Settings & Reset Footer Bar */}
+      <div className="sticky bottom-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:static z-20 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-md p-3.5 sm:p-5 shadow-md md:shadow-none flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+        <span className="text-xs font-medium text-center sm:text-left">
+          {isDirty ? (
+            <span className="text-amber-700">{t.common.unsavedChanges}</span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-emerald-700">
+              <Check className="w-3.5 h-3.5" />
+              {t.settings.savedNotice}
+            </span>
+          )}
+        </span>
+
+        <div className="grid grid-cols-2 sm:flex items-center gap-2.5">
+          <button
+            type="button"
+            disabled={!isDirty}
+            onClick={handleResetSettings}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-45 min-h-[46px] md:min-h-[42px]"
+          >
+            <RotateCcw className="w-4 h-4 shrink-0" />
+            <span>{t.settings.discardChanges}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!isDirty}
+            onClick={handleSaveSettings}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-45 transition-colors min-h-[46px] md:min-h-[42px]"
+          >
+            <Check className="w-4 h-4 shrink-0" />
+            <span>{t.settings.saveSettings}</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 };

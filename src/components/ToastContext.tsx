@@ -1,0 +1,109 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+
+export type ToastTone = 'success' | 'info' | 'error';
+
+interface ToastItem {
+  id: string;
+  message: string;
+  tone: ToastTone;
+}
+
+interface ToastContextValue {
+  notify: (message: string, tone?: ToastTone) => void;
+}
+
+const ToastContext = createContext<ToastContextValue>({
+  notify: () => {},
+});
+
+export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const timersRef = useRef<Map<string, number>>(new Map());
+
+  const dismiss = useCallback((id: string) => {
+    const timer = timersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const notify = useCallback(
+    (message: string, tone: ToastTone = 'success') => {
+      const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
+      const timer = window.setTimeout(() => {
+        dismiss(id);
+      }, 3200);
+      timersRef.current.set(id, timer);
+    },
+    [dismiss]
+  );
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  return (
+    <ToastContext.Provider value={{ notify }}>
+      {children}
+
+      {toasts.length > 0 && (
+        <div
+          className="fixed top-14 md:top-20 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-[80] flex flex-col gap-2 pointer-events-none"
+          aria-live="polite"
+          aria-atomic="false"
+        >
+          {toasts.map((toast) => {
+            const isError = toast.tone === 'error';
+            const isInfo = toast.tone === 'info';
+            return (
+              <div
+                key={toast.id}
+                role="status"
+                className={`pointer-events-auto flex items-center justify-between gap-3 rounded-xl border px-4 py-3 shadow-lg backdrop-blur-md transition-all ${
+                  isError
+                    ? 'border-red-200 bg-red-50/95 text-red-900'
+                    : isInfo
+                      ? 'border-blue-200 bg-white/95 text-slate-900'
+                      : 'border-emerald-200 bg-white/95 text-slate-900'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {isError ? (
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                  ) : isInfo ? (
+                    <Info className="w-4 h-4 text-blue-600 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  )}
+                  <span className="text-xs sm:text-sm font-medium leading-snug break-words">
+                    {toast.message}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => dismiss(toast.id)}
+                  className="p-1.5 -mr-1.5 text-slate-400 hover:text-slate-700 rounded-lg min-h-[36px] min-w-[36px] flex items-center justify-center shrink-0"
+                  aria-label="Dismiss notification"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </ToastContext.Provider>
+  );
+};
+
+export function useToast() {
+  return useContext(ToastContext);
+}

@@ -59,7 +59,10 @@ export interface IdeaProfileContext {
   label: string;
 }
 
+export type AppLanguage = 'en' | 'id';
+
 export interface AppPreferences {
+  language: AppLanguage;
   defaultAutoExpand: boolean;
   defaultProfileMode: 'single' | 'combine_all';
   defaultMobileMapView: 'canvas' | 'list';

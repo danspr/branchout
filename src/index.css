@@ -7,9 +7,23 @@
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
 
-  html {
+  html, body {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+    touch-action: pan-x pan-y;
+    max-width: 100%;
+  }
+
+  button, a, [role="button"], label, input, textarea, select {
+    touch-action: manipulation;
+  }
+
+  @media (max-width: 767px) {
+    input, textarea, select {
+      font-size: 16px;
+    }
   }
 
   h1, h2, h3, .font-display {
@@ -28,6 +42,10 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pb-safe-footer {
+  padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
 }
 
 /* Subtle architectural grid background for mind map canvas */

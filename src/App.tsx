@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
+  Globe,
   Home,
   LogOut,
   Plus,
@@ -23,21 +24,27 @@ import {
   updateProfileInDb,
 } from './api';
 import { AuthScreen } from './components/AuthScreen';
+import { BranchOutLogo } from './components/BranchOutLogo';
 import { HomeWorkspace } from './components/HomeWorkspace';
 import { IdeaDetailShell } from './components/IdeaDetailShell';
 import { NewIdeaModal } from './components/NewIdeaModal';
 import { OfflineIndicator } from './components/PWAControls';
 import { ProfileBuilderView } from './components/ProfileBuilderView';
 import { SettingsView } from './components/SettingsView';
+import { ToastProvider, useToast } from './components/ToastContext';
+import { I18nProvider, useI18n } from './i18n';
 import {
   buildSampleProfileAndIdea,
   createId,
   createNewIdeaRecord,
   DEFAULT_APP_PREFERENCES,
   layoutChildNodes,
+  loadCachedLanguage,
   mergeFounderProfiles,
+  saveCachedLanguage,
 } from './storage';
 import type {
+  AppLanguage,
   AppPreferences,
   AuthUser,
   IdeaDetailTab,
@@ -48,23 +55,15 @@ import type {
   TopView,
 } from './types';
 
-const GLOBAL_NAV_ITEMS: { id: 'home' | 'profiles'; label: string; icon: React.ReactNode }[] = [
-  {
-    id: 'home',
-    label: 'Home',
-    icon: <Home className="w-5 h-5" />,
-  },
-  {
-    id: 'profiles',
-    label: 'Profile Builder',
-    icon: <UserCog className="w-5 h-5" />,
-  },
-];
-
-export default function App() {
+function AppShell() {
+  const { lang, setLang, t } = useI18n();
+  const { notify } = useToast();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [founderProfiles, setFounderProfiles] = useState<NamedFounderProfile[]>([]);
-  const [appPreferences, setAppPreferences] = useState<AppPreferences>(DEFAULT_APP_PREFERENCES);
+  const [appPreferences, setAppPreferences] = useState<AppPreferences>(() => ({
+    ...DEFAULT_APP_PREFERENCES,
+    language: lang,
+  }));
   const [ideas, setIdeas] = useState<IdeaRecord[]>([]);
   const [activeIdeaId, setActiveIdeaId] = useState<string | null>(null);
   const [topView, setTopView] = useState<TopView>('home');
@@ -84,15 +83,18 @@ export default function App() {
     try {
       const ws = await fetchWorkspace();
       setFounderProfiles(ws.founderProfiles || []);
-      setAppPreferences(ws.appPreferences || DEFAULT_APP_PREFERENCES);
+      const prefs = ws.appPreferences || DEFAULT_APP_PREFERENCES;
+      const serverLang: AppLanguage = prefs.language === 'id' ? 'id' : 'en';
+      setAppPreferences({ ...DEFAULT_APP_PREFERENCES, ...prefs, language: serverLang });
+      setLang(serverLang);
       setIdeas(ws.ideas || []);
       setActiveIdeaId(ws.activeIdeaId ?? null);
     } catch (err) {
-      setDbError(err instanceof Error ? err.message : 'Unable to load workspace from SQLite.');
+      setDbError(err instanceof Error ? err.message : 'Unable to load workspace.');
     } finally {
       setIsHydrating(false);
     }
-  }, []);
+  }, [setLang]);
 
   useEffect(() => {
     return () => {
@@ -130,7 +132,13 @@ export default function App() {
     setTopView('home');
     setIdeaSection('mindmap');
     setProfileMenuOpen(false);
+    const chosenBeforeLogin = lang;
     await hydrateWorkspace();
+    if (chosenBeforeLogin !== 'en') {
+      setLang(chosenBeforeLogin);
+      setAppPreferences((prev) => ({ ...prev, language: chosenBeforeLogin }));
+      savePreferencesToDb({ language: chosenBeforeLogin }).catch(() => {});
+    }
   };
 
   const handleLogout = async () => {
@@ -143,11 +151,33 @@ export default function App() {
     setAuthToken(null);
     setAuthUser(null);
     setFounderProfiles([]);
-    setAppPreferences(DEFAULT_APP_PREFERENCES);
+    setAppPreferences({ ...DEFAULT_APP_PREFERENCES, language: lang });
     setIdeas([]);
     setActiveIdeaId(null);
     setTopView('home');
     setIdeaSection('mindmap');
+    notify(t.toast.loggedOut, 'info');
+  };
+
+  const handleChangePreferences = (patch: Partial<AppPreferences>) => {
+    if (patch.language && (patch.language === 'en' || patch.language === 'id')) {
+      setLang(patch.language);
+    }
+    setAppPreferences((prev) => ({ ...prev, ...patch }));
+    if (authUser) {
+      savePreferencesToDb(patch)
+        .then((saved) => {
+          setAppPreferences(saved);
+          if (saved.language === 'en' || saved.language === 'id') {
+            setLang(saved.language);
+          }
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : 'Failed to save settings.';
+          setDbError(msg);
+          notify(msg, 'error');
+        });
+    }
   };
 
   const activeIdea = useMemo(
@@ -170,7 +200,20 @@ export default function App() {
       .filter(Boolean)
       .slice(0, 2)
       .map((part) => part[0]?.toUpperCase() ?? '')
-      .join('') || 'VA';
+      .join('') || 'BO';
+
+  const globalNavItems: { id: 'home' | 'profiles'; label: string; icon: React.ReactNode }[] = [
+    {
+      id: 'home',
+      label: t.nav.home,
+      icon: <Home className="w-5 h-5" />,
+    },
+    {
+      id: 'profiles',
+      label: t.nav.profiles,
+      icon: <UserCog className="w-5 h-5" />,
+    },
+  ];
 
   const handleCreateProfile = async (payload: {
     name: string;
@@ -231,20 +274,12 @@ export default function App() {
     try {
       const res = await deleteProfileInDb(id);
       setFounderProfiles(res.profiles);
+      notify(t.toast.profileDeleted);
     } catch (err) {
-      setDbError(err instanceof Error ? err.message : 'Failed to delete profile.');
+      const msg = err instanceof Error ? err.message : 'Failed to delete profile.';
+      setDbError(msg);
+      notify(msg, 'error');
     }
-  };
-
-  const handleChangePreferences = (patch: Partial<AppPreferences>) => {
-    setAppPreferences((prev) => ({ ...prev, ...patch }));
-    savePreferencesToDb(patch)
-      .then((saved) => {
-        setAppPreferences(saved);
-      })
-      .catch((err) => {
-        setDbError(err instanceof Error ? err.message : 'Failed to save settings.');
-      });
   };
 
   const handleUpdateIdea = (updated: IdeaRecord) => {
@@ -256,10 +291,12 @@ export default function App() {
     }
     const timerId = window.setTimeout(() => {
       updateIdeaInDb(updated).catch((err) => {
-        setDbError(err instanceof Error ? err.message : 'Failed to save idea.');
+        const msg = err instanceof Error ? err.message : 'Failed to save idea.';
+        setDbError(msg);
+        notify(msg, 'error');
       });
       ideaTimersRef.current.delete(updated.id);
-    }, 350);
+    }, 150);
     ideaTimersRef.current.set(updated.id, timerId);
   };
 
@@ -281,8 +318,11 @@ export default function App() {
       if (activeIdeaId === id) {
         setActiveIdeaId(res.activeIdeaId);
       }
+      notify(t.toast.ideaDeleted);
     } catch (err) {
-      setDbError(err instanceof Error ? err.message : 'Failed to delete idea.');
+      const msg = err instanceof Error ? err.message : 'Failed to delete idea.';
+      setDbError(msg);
+      notify(msg, 'error');
     }
   };
 
@@ -314,7 +354,8 @@ export default function App() {
       const root = record.mindMap.nodes[0];
       const result = await bootstrapMindMap(
         { title: record.title, summary: record.summary, targetMarket: record.targetMarket },
-        payload.mergedProfile
+        payload.mergedProfile,
+        lang
       );
       const { addedNodes, addedEdges } = layoutChildNodes(
         root,
@@ -347,6 +388,7 @@ export default function App() {
           idea: { title: record.title, summary: record.summary, targetMarket: record.targetMarket },
           founderProfile: payload.mergedProfile,
           nodes: record.mindMap.nodes,
+          language: lang,
         });
         record = {
           ...record,
@@ -370,10 +412,11 @@ export default function App() {
     setActiveIdeaId(saved.id);
     setIdeaSection('mindmap');
     setTopView('idea');
+    notify(t.toast.ideaCreated);
   };
 
   const handleLoadSample = async () => {
-    const { profile, idea } = buildSampleProfileAndIdea();
+    const { profile, idea } = buildSampleProfileAndIdea(lang);
     const savedProfile = await createProfileInDb({
       name: profile.name,
       roleLabel: profile.roleLabel,
@@ -398,25 +441,27 @@ export default function App() {
     setActiveIdeaId(savedIdea.id);
     setIdeaSection('mindmap');
     setTopView('idea');
+    notify(t.toast.sampleLoaded);
   };
 
   const resolvedView: TopView = topView === 'idea' && !activeIdea ? 'home' : topView;
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* Global Top Bar: Brand | Home & Profile Builder | New Idea + Top-Right User Menu */}
-      <header className="sticky top-0 z-30 h-12 md:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 md:gap-8">
+    <div className="min-h-dvh w-full max-w-full flex flex-col bg-slate-50 text-slate-900 overflow-x-clip">
+      {/* Global Top Bar: Brand | Home & Profile Builder | Desktop New Idea + Top-Right User Menu */}
+      <header className="sticky top-0 z-30 h-12 md:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3 md:gap-8">
         <button
           type="button"
           onClick={() => setTopView('home')}
-          className="text-lg font-bold tracking-tight text-slate-900 font-display whitespace-nowrap shrink-0 text-left"
+          className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 font-display whitespace-nowrap shrink-0 text-left"
         >
-          VentureAtlas
+          <BranchOutLogo size={28} />
+          <span>{t.brandName}</span>
         </button>
 
         {/* Desktop Primary Nav: Home & Profile Builder */}
         <nav className="hidden md:flex items-center gap-6" aria-label="Primary Navigation">
-          {GLOBAL_NAV_ITEMS.map((item) => {
+          {globalNavItems.map((item) => {
             const isActive = resolvedView === item.id;
             return (
               <button
@@ -436,15 +481,15 @@ export default function App() {
           })}
         </nav>
 
-        {/* Top-Right Actions: New Idea + Profile Menu (with App Settings & Logout) */}
+        {/* Top-Right Actions: Desktop New Idea + Profile Menu (mobile New Idea lives in bottom nav) */}
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => setIsNewModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 sm:px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[36px] md:min-h-[40px]"
+            className="hidden md:inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>New Idea</span>
+            <span>{t.nav.newIdea}</span>
           </button>
 
           <div className="relative" ref={profileMenuRef}>
@@ -453,7 +498,7 @@ export default function App() {
               onClick={() => setProfileMenuOpen((open) => !open)}
               aria-haspopup="menu"
               aria-expanded={profileMenuOpen}
-              aria-label="Account menu"
+              aria-label={t.nav.accountMenu}
               className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[36px] md:min-h-[40px]"
             >
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-[11px] font-semibold text-white">
@@ -472,12 +517,50 @@ export default function App() {
             {profileMenuOpen && (
               <div
                 role="menu"
-                aria-label="User Profile Menu"
-                className="absolute right-0 mt-2 w-60 rounded-xl border border-slate-200 bg-white shadow-lg py-1.5 z-50"
+                aria-label={t.nav.accountMenu}
+                className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200 bg-white shadow-lg py-1.5 z-50"
               >
                 <div className="px-3.5 py-2.5 border-b border-slate-100">
                   <p className="text-xs font-semibold text-slate-900 truncate">{authUser.name}</p>
                   <p className="text-[11px] text-slate-500 truncate">{authUser.email}</p>
+                </div>
+
+                {/* Quick Language Switcher inside Account Menu */}
+                <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                    <Globe className="w-4 h-4 text-slate-400" />
+                    <span>{t.languageLabel}</span>
+                  </span>
+                  <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleChangePreferences({ language: 'en' });
+                        notify(t.toast.languageUpdated);
+                      }}
+                      className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        lang === 'en'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
+                    >
+                      EN
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleChangePreferences({ language: 'id' });
+                        notify(t.toast.languageUpdated);
+                      }}
+                      className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                        lang === 'id'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 hover:text-slate-900'
+                      }`}
+                    >
+                      ID
+                    </button>
+                  </div>
                 </div>
 
                 <button
@@ -490,7 +573,9 @@ export default function App() {
                   className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
                 >
                   <UserCog className="w-4 h-4 text-slate-400" />
-                  <span>Profile Builder ({founderProfiles.length})</span>
+                  <span>
+                    {t.nav.profiles} ({founderProfiles.length})
+                  </span>
                 </button>
 
                 <button
@@ -503,7 +588,7 @@ export default function App() {
                   className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
                 >
                   <Settings className="w-4 h-4 text-slate-400" />
-                  <span>Application Settings</span>
+                  <span>{t.nav.settings}</span>
                 </button>
 
                 <div className="my-1 border-t border-slate-100" />
@@ -515,7 +600,7 @@ export default function App() {
                   className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-red-600 hover:bg-red-50 transition-colors min-h-[44px]"
                 >
                   <LogOut className="w-4 h-4" />
-                  <span>Log Out</span>
+                  <span>{t.nav.logout}</span>
                 </button>
               </div>
             )}
@@ -525,12 +610,12 @@ export default function App() {
 
       {dbError && (
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 text-center">
-          Workspace notice: {dbError}
+          {t.nav.workspaceNotice}: {dbError}
         </div>
       )}
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col">
+      <main className="flex-1 flex flex-col min-w-0 w-full">
         {isHydrating ? (
           <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-12 space-y-4">
             <div className="h-8 w-64 rounded-lg bg-slate-200 animate-pulse" />
@@ -595,7 +680,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Fixed Mobile Bottom Bar for Home / Profile Builder / Settings */}
+      {/* Fixed Mobile Bottom Bar for Home / New Idea / Profile Builder / Settings */}
       {resolvedView !== 'idea' && (
         <nav
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
@@ -605,43 +690,53 @@ export default function App() {
             <button
               type="button"
               onClick={() => setTopView('home')}
-              className={`flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] active:scale-[0.96] transition-all ${
                 resolvedView === 'home' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               <Home className="w-5 h-5" />
-              <span className="text-[10px] font-medium tracking-tight mt-0.5">Home</span>
+              <span className="text-[10px] font-medium tracking-tight mt-0.5 truncate max-w-[76px]">
+                {t.nav.mobileHome}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsNewModalOpen(true)}
-              className="flex flex-col items-center justify-center h-full min-h-[44px] text-slate-700 hover:text-blue-600 transition-colors"
+              className="flex flex-col items-center justify-center h-full min-h-[44px] text-blue-600 hover:text-blue-700 active:scale-[0.96] transition-all"
             >
-              <Plus className="w-5 h-5" />
-              <span className="text-[10px] font-medium tracking-tight mt-0.5">New Idea</span>
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-white">
+                <Plus className="w-4 h-4" />
+              </span>
+              <span className="text-[10px] font-semibold tracking-tight mt-0.5 truncate max-w-[76px]">
+                {t.nav.mobileNewIdea}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setTopView('profiles')}
-              className={`flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] active:scale-[0.96] transition-all ${
                 resolvedView === 'profiles' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               <UserCog className="w-5 h-5" />
-              <span className="text-[10px] font-medium tracking-tight mt-0.5">Profiles</span>
+              <span className="text-[10px] font-medium tracking-tight mt-0.5 truncate max-w-[76px]">
+                {t.nav.mobileProfiles}
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setTopView('settings')}
-              className={`flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] active:scale-[0.96] transition-all ${
                 resolvedView === 'settings' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               <Settings className="w-5 h-5" />
-              <span className="text-[10px] font-medium tracking-tight mt-0.5">Settings</span>
+              <span className="text-[10px] font-medium tracking-tight mt-0.5 truncate max-w-[76px]">
+                {t.nav.mobileSettings}
+              </span>
             </button>
           </div>
         </nav>
@@ -658,5 +753,27 @@ export default function App() {
 
       <OfflineIndicator />
     </div>
+  );
+}
+
+export default function App() {
+  const [lang, setLangState] = useState<AppLanguage>(() => loadCachedLanguage());
+
+  const setLang = useCallback((next: AppLanguage) => {
+    setLangState(next);
+    saveCachedLanguage(next);
+    document.documentElement.lang = next;
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  return (
+    <I18nProvider lang={lang} setLang={setLang}>
+      <ToastProvider>
+        <AppShell />
+      </ToastProvider>
+    </I18nProvider>
   );
 }

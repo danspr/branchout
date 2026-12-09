@@ -8,6 +8,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { generateRequiredSkills } from '../api';
+import { useI18n } from '../i18n';
 import { createId } from '../storage';
 import type {
   FounderProfile,
@@ -15,6 +16,9 @@ import type {
   RequiredSkillCategory,
   RequiredSkillItem,
 } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
+import { InfoButton } from './InfoButton';
+import { useToast } from './ToastContext';
 
 interface RequiredSkillsPanelProps {
   idea: IdeaRecord;
@@ -37,10 +41,13 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
   onUpdateIdea,
   compact = false,
 }) => {
+  const { lang, t } = useI18n();
+  const { notify } = useToast();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [newSkillText, setNewSkillText] = useState('');
   const [newSkillCategory, setNewSkillCategory] = useState<RequiredSkillCategory>('Technical');
+  const [deleteTarget, setDeleteTarget] = useState<RequiredSkillItem | null>(null);
 
   const skills = idea.requiredSkills || [];
   const doneCount = skills.filter((s) => s.userCompleted).length;
@@ -54,9 +61,9 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
         idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
         founderProfile,
         nodes: idea.mindMap.nodes,
+        language: lang,
       });
 
-      // Preserve userCompleted status if a similarly named skill already existed
       const existingByLower = new Map(
         skills.map((s) => [s.skill.toLowerCase(), s.userCompleted])
       );
@@ -79,8 +86,11 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
         requiredSkills: nextSkills,
         updatedAt: new Date().toISOString(),
       });
+      notify(t.toast.reqSkillsGenerated);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to generate required skillset.');
+      const msg = err instanceof Error ? err.message : 'Failed to generate required skillset.';
+      setError(msg);
+      notify(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -94,6 +104,7 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
       ),
       updatedAt: new Date().toISOString(),
     });
+    notify(t.toast.reqSkillToggled, 'info');
   };
 
   const handleAddCustom = (e: React.FormEvent) => {
@@ -105,7 +116,7 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
       skill: clean,
       category: newSkillCategory,
       importance: 'Important',
-      whyNeeded: 'Added manually to track execution readiness.',
+      whyNeeded: t.skillsPanel.manualReason,
       matchedWithProfile: founderProfile.skills.some((s) =>
         s.toLowerCase().includes(clean.toLowerCase())
       ),
@@ -117,14 +128,18 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
       updatedAt: new Date().toISOString(),
     });
     setNewSkillText('');
+    notify(t.toast.reqSkillAdded);
   };
 
-  const handleDeleteSkill = (skillId: string) => {
+  const handleConfirmDeleteSkill = () => {
+    if (!deleteTarget) return;
     onUpdateIdea({
       ...idea,
-      requiredSkills: skills.filter((s) => s.id !== skillId),
+      requiredSkills: skills.filter((s) => s.id !== deleteTarget.id),
       updatedAt: new Date().toISOString(),
     });
+    setDeleteTarget(null);
+    notify(t.toast.reqSkillDeleted);
   };
 
   return (
@@ -132,32 +147,35 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2 text-xs text-slate-500">
-            <span>Required Skillset Checklist</span>
+            <span>{t.skillsPanel.checklistTitle}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono font-semibold text-slate-800 tabular-nums">
-              {doneCount}/{skills.length} Done ({pct}%)
+              {doneCount}/{skills.length} {t.skillsPanel.doneWord} ({pct}%)
             </span>
           </div>
-          <h3 className="text-base sm:text-lg font-semibold text-slate-900 mt-0.5">
-            Skills Needed to Run This Idea
-          </h3>
+          <div className="flex items-center gap-1.5 mt-0.5">
+            <h3 className="text-base sm:text-lg font-semibold text-slate-900">
+              {t.skillsPanel.heading}
+            </h3>
+            <InfoButton info={t.info.items.requiredSkills} />
+          </div>
         </div>
 
         <button
           type="button"
           disabled={loading}
           onClick={handleGenerate}
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[44px] sm:min-h-[38px]"
         >
           {loading ? (
             <>
               <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-              <span>Analyzing Skills...</span>
+              <span>{t.skillsPanel.analyzing}</span>
             </>
           ) : (
             <>
               <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-              <span>{skills.length === 0 ? 'Generate Required Skills' : 'Refresh Skills with AI'}</span>
+              <span>{skills.length === 0 ? t.skillsPanel.generateBtn : t.skillsPanel.refreshBtn}</span>
             </>
           )}
         </button>
@@ -183,11 +201,10 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
       {skills.length === 0 ? (
         <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center">
           <p className="text-sm font-medium text-slate-800">
-            No required skillset generated for this idea yet
+            {t.skillsPanel.emptyTitle}
           </p>
           <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
-            Click &ldquo;Generate Required Skills&rdquo; so Gemini identifies the critical technical,
-            sales, and operational skills needed—and check off what you already have ready.
+            {t.skillsPanel.emptyDesc}
           </p>
         </div>
       ) : (
@@ -226,27 +243,23 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
                             : 'text-slate-600'
                       }
                     >
-                      {item.importance}
+                      {t.skillsPanel.importance[item.importance]}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span>{item.category}</span>
+                    <span>{t.skillsPanel.categories[item.category]}</span>
                     {item.matchedWithProfile && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="text-blue-700 font-medium">Matches your profile</span>
+                        <span className="text-blue-700 font-medium">{t.skillsPanel.matchesProfile}</span>
                       </>
                     )}
                     <span aria-hidden="true">·</span>
                     <span className={item.userCompleted ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
-                      {item.userCompleted ? 'Done' : 'Not Done'}
+                      {item.userCompleted ? t.skillsPanel.doneWord : t.skillsPanel.notDoneWord}
                     </span>
                   </div>
 
-                  <p
-                    className={`text-sm font-semibold ${
-                      item.userCompleted ? 'text-slate-900' : 'text-slate-900'
-                    }`}
-                  >
+                  <p className="text-sm font-semibold text-slate-900">
                     {item.skill}
                   </p>
                   <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">
@@ -257,9 +270,9 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
 
               <button
                 type="button"
-                onClick={() => handleDeleteSkill(item.id)}
-                className="p-2 text-slate-400 hover:text-red-600 rounded-md min-h-[38px] min-w-[38px] flex items-center justify-center shrink-0"
-                aria-label={`Remove ${item.skill}`}
+                onClick={() => setDeleteTarget(item)}
+                className="p-2 text-slate-400 hover:text-red-600 rounded-md min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0"
+                aria-label={item.skill}
               >
                 <Trash2 className="w-4 h-4" />
               </button>
@@ -274,30 +287,39 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
           type="text"
           value={newSkillText}
           onChange={(e) => setNewSkillText(e.target.value)}
-          placeholder="Add custom required skill..."
-          className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none min-h-[40px]"
+          placeholder={t.skillsPanel.addPlaceholder}
+          className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none min-h-[44px]"
         />
         <select
           value={newSkillCategory}
           onChange={(e) => setNewSkillCategory(e.target.value as RequiredSkillCategory)}
-          aria-label="Skill category"
-          className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700 focus:border-blue-600 focus:outline-none min-h-[40px]"
+          aria-label={t.skillsPanel.addSkillBtn}
+          className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700 focus:border-blue-600 focus:outline-none min-h-[44px]"
         >
           {SKILL_CATEGORIES.map((c) => (
             <option key={c} value={c}>
-              {c}
+              {t.skillsPanel.categories[c]}
             </option>
           ))}
         </select>
         <button
           type="submit"
           disabled={!newSkillText.trim()}
-          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>Add Skill</span>
+          <span>{t.skillsPanel.addSkillBtn}</span>
         </button>
       </form>
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)}
+        title={t.confirm.deleteRequiredSkillTitle}
+        description={t.confirm.deleteRequiredSkillDesc}
+        itemLabel={deleteTarget?.skill}
+        onConfirm={handleConfirmDeleteSkill}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 };

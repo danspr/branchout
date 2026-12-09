@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Download, Share, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { useI18n } from '../i18n';
 
 export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
   variant = 'compact',
 }) => {
+  const { t } = useI18n();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
 
@@ -24,7 +26,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
         }
       >
         <Download className="w-3.5 h-3.5" />
-        <span>Install App</span>
+        <span>{t.pwa.installApp}</span>
       </button>
     );
   }
@@ -42,20 +44,20 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
           }
         >
           <Share className="w-3.5 h-3.5" />
-          <span>Install on iOS</span>
+          <span>{t.pwa.installIos}</span>
         </button>
 
         {showIOSGuide && (
           <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-0 sm:p-4"
+            className="fixed inset-0 z-50 flex items-stretch md:items-center justify-center bg-slate-950/50 backdrop-blur-xs md:p-4"
             role="dialog"
             aria-modal="true"
             aria-labelledby="ios-install-title"
           >
-            <div className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white p-6 border border-slate-200 shadow-xl">
-              <div className="flex items-center justify-between mb-3">
+            <div className="w-full h-dvh md:h-auto md:max-w-sm bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-xl flex flex-col">
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
                 <h3 id="ios-install-title" className="text-lg font-semibold text-slate-900">
-                  Install VentureAtlas on iOS
+                  {t.pwa.iosTitle}
                 </h3>
                 <button
                   type="button"
@@ -66,31 +68,29 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <ol className="space-y-3 text-sm text-slate-600">
+              <ol className="flex-1 p-5 overflow-y-auto overscroll-contain space-y-4 text-sm text-slate-600">
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-xs font-semibold text-blue-600 mt-0.5">01</span>
-                  <span>
-                    Tap the <strong>Share</strong> icon in your Safari browser toolbar.
-                  </span>
+                  <span>{t.pwa.iosStep1}</span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-xs font-semibold text-blue-600 mt-0.5">02</span>
-                  <span>
-                    Scroll down and select <strong>Add to Home Screen</strong>.
-                  </span>
+                  <span>{t.pwa.iosStep2}</span>
                 </li>
                 <li className="flex items-start gap-2.5">
                   <span className="font-mono text-xs font-semibold text-blue-600 mt-0.5">03</span>
-                  <span>Tap <strong>Add</strong> to launch VentureAtlas as a standalone mobile app.</span>
+                  <span>{t.pwa.iosStep3}</span>
                 </li>
               </ol>
-              <button
-                type="button"
-                onClick={() => setShowIOSGuide(false)}
-                className="mt-5 w-full rounded-lg bg-slate-900 py-2.5 text-sm font-medium text-white hover:bg-slate-800 transition-colors min-h-[44px]"
-              >
-                Got it
-              </button>
+              <div className="px-5 pt-4 pb-safe-footer border-t border-slate-100 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowIOSGuide(false)}
+                  className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-medium text-white hover:bg-slate-800 transition-colors min-h-[48px] md:min-h-[44px]"
+                >
+                  {t.pwa.gotIt}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -102,6 +102,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
 };
 
 export const OfflineIndicator: React.FC = () => {
+  const { t } = useI18n();
   const isOnline = useOnlineStatus();
 
   if (isOnline) return null;
@@ -112,7 +113,7 @@ export const OfflineIndicator: React.FC = () => {
       role="status"
     >
       <WifiOff className="w-4 h-4 shrink-0" />
-      <span>Offline mode — Mind maps, reports, and history remain saved locally. AI calls need internet.</span>
+      <span>{t.pwa.offlineBanner}</span>
     </div>
   );
 };

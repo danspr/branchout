@@ -27,6 +27,7 @@ export interface StoredNamedFounderProfile extends StoredFounderProfile {
 }
 
 export interface StoredAppPreferences {
+  language: 'en' | 'id';
   defaultAutoExpand: boolean;
   defaultProfileMode: 'single' | 'combine_all';
   defaultMobileMapView: 'canvas' | 'list';
@@ -58,6 +59,7 @@ export interface StoredIdeaRecord {
 }
 
 export const DEFAULT_APP_PREFERENCES: StoredAppPreferences = {
+  language: 'en',
   defaultAutoExpand: true,
   defaultProfileMode: 'single',
   defaultMobileMapView: 'canvas',
@@ -616,6 +618,7 @@ export function getAppPreferencesFromDb(userId: string): StoredAppPreferences {
 
   const parsed = safeJsonParse<Partial<StoredAppPreferences>>(row?.value, {});
   return {
+    language: parsed.language === 'id' ? 'id' : 'en',
     defaultAutoExpand:
       typeof parsed.defaultAutoExpand === 'boolean'
         ? parsed.defaultAutoExpand
@@ -641,6 +644,10 @@ export function saveAppPreferencesToDb(
 ): StoredAppPreferences {
   const current = getAppPreferencesFromDb(userId);
   const next: StoredAppPreferences = {
+    language:
+      prefs.language === 'id' || prefs.language === 'en'
+        ? prefs.language
+        : current.language,
     defaultAutoExpand:
       typeof prefs.defaultAutoExpand === 'boolean'
         ? prefs.defaultAutoExpand

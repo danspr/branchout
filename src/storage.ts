@@ -1,4 +1,5 @@
 import type {
+  AppLanguage,
   AppPreferences,
   FounderProfile,
   IdeaProfileContext,
@@ -10,9 +11,27 @@ import type {
   RequiredSkillItem,
 } from './types';
 
-const PROFILE_KEY = 'ventureatlas_founder_profile_v1';
-const IDEAS_KEY = 'ventureatlas_ideas_v1';
-const ACTIVE_IDEA_KEY = 'ventureatlas_active_idea_id_v1';
+const PROFILE_KEY = 'branchout_founder_profile_v1';
+const IDEAS_KEY = 'branchout_ideas_v1';
+const ACTIVE_IDEA_KEY = 'branchout_active_idea_id_v1';
+const LANGUAGE_KEY = 'branchout_language_v1';
+
+export function loadCachedLanguage(): AppLanguage {
+  try {
+    const val = localStorage.getItem(LANGUAGE_KEY);
+    return val === 'id' ? 'id' : 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+export function saveCachedLanguage(lang: AppLanguage): void {
+  try {
+    localStorage.setItem(LANGUAGE_KEY, lang);
+  } catch {
+    // ignore storage write errors
+  }
+}
 
 export function createId(prefix = 'id'): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -27,6 +46,7 @@ export const DEFAULT_FOUNDER_PROFILE: FounderProfile = {
 };
 
 export const DEFAULT_APP_PREFERENCES: AppPreferences = {
+  language: loadCachedLanguage(),
   defaultAutoExpand: true,
   defaultProfileMode: 'single',
   defaultMobileMapView: 'canvas',
@@ -86,7 +106,8 @@ export function mergeFounderProfiles(
 export function resolveFounderContextForIdea(
   idea: IdeaRecord | null,
   allProfiles: NamedFounderProfile[],
-  strictConstraints = true
+  strictConstraints = true,
+  lang: AppLanguage = 'en'
 ): {
   founderProfile: FounderProfile;
   contextLabel: string;
@@ -95,7 +116,7 @@ export function resolveFounderContextForIdea(
   if (allProfiles.length === 0) {
     return {
       founderProfile: DEFAULT_FOUNDER_PROFILE,
-      contextLabel: 'No profile configured',
+      contextLabel: lang === 'id' ? 'Belum ada profil' : 'No profile configured',
       matchedProfiles: [],
     };
   }
@@ -114,12 +135,14 @@ export function resolveFounderContextForIdea(
     matched = def ? [def] : [];
   }
 
-  const contextLabel =
-    ctx?.mode === 'combine_all'
-      ? `All Profiles (${matched.length})`
-      : matched.length > 1
-        ? `Combined (${matched.length} profiles)`
-        : matched[0]?.name || 'Default Profile';
+  const isAll = ctx?.mode === 'combine_all' && matched.length === allProfiles.length && matched.length > 1;
+  const contextLabel = isAll
+    ? lang === 'id'
+      ? `Semua Profil (${matched.length})`
+      : `All Profiles (${matched.length})`
+    : matched.length > 1
+      ? matched.map((p) => p.name).join(' + ')
+      : matched[0]?.name || (lang === 'id' ? 'Profil Utama' : 'Default Profile');
 
   return {
     founderProfile: mergeFounderProfiles(matched, strictConstraints),
@@ -310,12 +333,192 @@ export function layoutChildNodes(
   return { addedNodes, addedEdges };
 }
 
-export function buildSampleProfileAndIdea(): {
+export function buildSampleProfileAndIdea(lang: AppLanguage = 'en'): {
   profile: NamedFounderProfile;
   idea: IdeaRecord;
 } {
   const now = new Date().toISOString();
   const profileId = createId('prof');
+
+  if (lang === 'id') {
+    const profile: NamedFounderProfile = {
+      id: profileId,
+      name: 'Product & Ops Builder',
+      roleLabel: 'SaaS & Otomasi UMKM',
+      skills: ['React & TypeScript', 'Operasional B2B', 'Workflow Automation', 'Customer Discovery'],
+      experience:
+        '5 tahun membangun sistem logistik internal dan membantu bisnis jasa lokal mendigitalkan penjadwalan serta penagihan.',
+      passion:
+        'Menghilangkan pencatatan manual di spreadsheet bagi pelaku jasa dan teknisi independen agar mereka dapat fokus melayani pelanggan.',
+      constraints: 'Solo founder, 15 jam/minggu di malam & akhir pekan, modal awal Rp20 juta.',
+      isDefault: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const rootId = createId('node');
+    const childSpecs: { label: string; details: string; category: NodeCategory; x: number; y: number }[] = [
+      {
+        label: 'Penjadwalan via WhatsApp',
+        details: 'Memanfaatkan kebiasaan pelanggan dan teknisi menggunakan WhatsApp tanpa memaksa mereka mengunduh aplikasi baru.',
+        category: 'skill_leverage',
+        x: 600,
+        y: 120,
+      },
+      {
+        label: 'Fokus Teknisi AC & Plumbing',
+        details: 'Mulai dari tim teknisi AC/pipa skala 2–8 orang yang sering kehilangan proyek karena terlambat mengirim penawaran.',
+        category: 'strategy',
+        x: 860,
+        y: 230,
+      },
+      {
+        label: 'Kemitraan Toko Sparepart',
+        details: 'Distribusi melalui toko grosir suku cadang lokal dibandingkan iklan berbayar yang mahal.',
+        category: 'channel',
+        x: 860,
+        y: 480,
+      },
+      {
+        label: 'Langganan Rp350rb/bln per Tim',
+        details: 'Skema harga flat sederhana yang langsung tertutup dari satu proyek servis yang terselamatkan.',
+        category: 'monetization',
+        x: 600,
+        y: 600,
+      },
+      {
+        label: 'Enggan Ganti Software Rumit',
+        details: 'Kontraktor lapangan cenderung meninggalkan tools yang membutuhkan setup lebih dari 10 menit atau input data manual.',
+        category: 'risk',
+        x: 340,
+        y: 480,
+      },
+      {
+        label: 'Pivot: Pengingat Penawaran Otomatis',
+        details: 'Alih-alih membangun CRM penuh, fokus hanya pada otomatisasi follow-up penawaran dan tautan invoice via WhatsApp.',
+        category: 'pivot',
+        x: 340,
+        y: 230,
+      },
+    ];
+
+    const nodes: MindMapNode[] = [
+      {
+        id: rootId,
+        parentId: null,
+        label: 'FieldFlow Penawaran & Servis',
+        details:
+          'Copilot penawaran harga cepat dan follow-up otomatis untuk tim servis AC & pipa independen.',
+        category: 'core',
+        x: 600,
+        y: 360,
+        aiGenerated: false,
+      },
+    ];
+    const edges: MindMapEdge[] = [];
+
+    for (const spec of childSpecs) {
+      const id = createId('node');
+      nodes.push({
+        id,
+        parentId: rootId,
+        label: spec.label,
+        details: spec.details,
+        category: spec.category,
+        x: spec.x,
+        y: spec.y,
+        aiGenerated: true,
+      });
+      edges.push({
+        id: createId('edge'),
+        sourceId: rootId,
+        targetId: id,
+      });
+    }
+
+    const requiredSkills: RequiredSkillItem[] = [
+      {
+        id: createId('req'),
+        skill: 'Integrasi Web Full-Stack & WhatsApp API',
+        category: 'Technical',
+        importance: 'Critical',
+        whyNeeded: 'Produk inti bergantung pada antarmuka penawaran cepat yang terhubung ke webhook WhatsApp.',
+        matchedWithProfile: true,
+        userCompleted: true,
+      },
+      {
+        id: createId('req'),
+        skill: 'Desain Workflow Operasional Lapangan',
+        category: 'Operations',
+        importance: 'Critical',
+        whyNeeded: 'Harus mencerminkan cara teknisi menghitung biaya komponen dan jasa di lokasi dalam waktu kurang dari 60 detik.',
+        matchedWithProfile: true,
+        userCompleted: true,
+      },
+      {
+        id: createId('req'),
+        skill: 'Penjualan Langsung & Onboarding Jasa Lokal',
+        category: 'Sales & Growth',
+        importance: 'Critical',
+        whyNeeded: 'Memerlukan kunjungan ke toko suku cadang dan demo langsung ke 20 tim teknisi pertama.',
+        matchedWithProfile: true,
+        userCompleted: true,
+      },
+      {
+        id: createId('req'),
+        skill: 'Kepatuhan WhatsApp Business & Payment Gateway',
+        category: 'Domain & Compliance',
+        importance: 'Important',
+        whyNeeded: 'Pengingat otomatis memerlukan verifikasi WhatsApp Business serta tautan pembayaran QRIS/VA.',
+        matchedWithProfile: false,
+        userCompleted: false,
+      },
+      {
+        id: createId('req'),
+        skill: 'Kemitraan B2B (Distributor Sparepart)',
+        category: 'Sales & Growth',
+        importance: 'Important',
+        whyNeeded: 'Menekan biaya akuisisi pelanggan melalui rujukan distributor alat teknik lokal.',
+        matchedWithProfile: false,
+        userCompleted: false,
+      },
+      {
+        id: createId('req'),
+        skill: 'Analitik Unit Economics & Retensi',
+        category: 'Finance & Strategy',
+        importance: 'Nice to Have',
+        whyNeeded: 'Melacak ROI proyek yang terselamatkan untuk memperkuat alasan perpanjangan langganan bulanan.',
+        matchedWithProfile: false,
+        userCompleted: false,
+      },
+    ];
+
+    const idea: IdeaRecord = {
+      id: createId('idea'),
+      title: 'FieldFlow Penawaran & Servis',
+      summary:
+        'Copilot penawaran harga cepat dan follow-up otomatis untuk tim servis AC & pipa independen.',
+      targetMarket: 'Bisnis jasa AC & pipa independen (2–10 teknisi)',
+      createdAt: now,
+      updatedAt: now,
+      userPreference: 'unmarked',
+      userNotes: '',
+      profileContext: {
+        mode: 'single',
+        selectedProfileIds: [profileId],
+        label: profile.name,
+      },
+      requiredSkills,
+      mindMap: { nodes, edges },
+      qaSession: { questions: [] },
+      validationReport: null,
+      leanCanvas: null,
+      chatHistory: [],
+    };
+
+    return { profile, idea };
+  }
+
   const profile: NamedFounderProfile = {
     id: profileId,
     name: 'Product & Ops Builder',
