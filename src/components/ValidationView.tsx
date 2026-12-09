@@ -1,0 +1,708 @@
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  ClipboardCheck,
+  HelpCircle,
+  Loader2,
+  MessageSquarePlus,
+  Sparkles,
+  ThumbsDown,
+  ThumbsUp,
+  XCircle,
+} from 'lucide-react';
+import { compileValidationReport, generateValidationQuestions } from '../api';
+import { createId } from '../storage';
+import type {
+  FounderProfile,
+  IdeaRecord,
+  QuestionCategory,
+  UserPreference,
+  VerdictType,
+} from '../types';
+import { RequiredSkillsPanel } from './RequiredSkillsPanel';
+
+const Q_CATEGORY_LABEL: Record<QuestionCategory, string> = {
+  skill_fit: 'Skill & Passion Fit',
+  market: 'Market Demand',
+  execution: 'Execution Feasibility',
+  unit_economics: 'Unit Economics',
+  risk: 'Risk & Bottlenecks',
+};
+
+const VERDICT_STYLE: Record<
+  VerdictType,
+  { label: string; badgeClass: string; borderClass: string; bgClass: string; icon: React.ReactNode }
+> = {
+  WORKS: {
+    label: 'Works · Strong Founder & Market Fit',
+    badgeClass: 'text-emerald-800',
+    borderClass: 'border-emerald-200',
+    bgClass: 'bg-emerald-50/70',
+    icon: <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />,
+  },
+  NEEDS_PIVOT: {
+    label: 'Needs Pivot · Conditional Viability',
+    badgeClass: 'text-amber-800',
+    borderClass: 'border-amber-200',
+    bgClass: 'bg-amber-50/70',
+    icon: <AlertTriangle className="w-6 h-6 text-amber-600 shrink-0" />,
+  },
+  DOES_NOT_WORK: {
+    label: 'Does Not Work · High Risk or Skill Mismatch',
+    badgeClass: 'text-red-800',
+    borderClass: 'border-red-200',
+    bgClass: 'bg-red-50/70',
+    icon: <XCircle className="w-6 h-6 text-red-600 shrink-0" />,
+  },
+};
+
+interface ValidationViewProps {
+  idea: IdeaRecord | null;
+  founderProfile: FounderProfile;
+  onUpdateIdea: (updated: IdeaRecord) => void;
+  onNewIdea: () => void;
+  onBackHome: () => void;
+  onProceedToCanvas: () => void;
+}
+
+export const ValidationView: React.FC<ValidationViewProps> = ({
+  idea,
+  founderProfile,
+  onUpdateIdea,
+  onNewIdea,
+  onBackHome,
+  onProceedToCanvas,
+}) => {
+  const [loadingQuestions, setLoadingQuestions] = useState(false);
+  const [loadingReport, setLoadingReport] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [activeSubView, setActiveSubView] = useState<'skills' | 'qa' | 'report'>(
+    idea?.validationReport ? 'report' : 'skills'
+  );
+
+  if (!idea) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 sm:px-6 py-16 text-center">
+        <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-12">
+          <ClipboardCheck className="w-10 h-10 text-blue-600 mx-auto mb-4" />
+          <h2 className="text-xl sm:text-2xl font-bold text-slate-900">Select or create an idea first</h2>
+          <p className="mt-2 text-sm text-slate-600 max-w-md mx-auto">
+            Add a business idea to start the AI-guided validation Q&A and compile your founder-fit report.
+          </p>
+          <button
+            type="button"
+            onClick={onNewIdea}
+            className="mt-6 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors min-h-[44px]"
+          >
+            <span>Create New Idea</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const questions = idea.qaSession.questions;
+  const answeredCount = questions.filter((q) => q.answer.trim().length > 0).length;
+  const requiredSkills = idea.requiredSkills || [];
+  const skillsDoneCount = requiredSkills.filter((s) => s.userCompleted).length;
+  const report = idea.validationReport;
+
+  const handleGenerateQuestions = async () => {
+    setError(null);
+    setLoadingQuestions(true);
+    try {
+      const res = await generateValidationQuestions({
+        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
+        founderProfile,
+        nodes: idea.mindMap.nodes,
+        requiredSkills,
+        existingQuestions: questions,
+      });
+
+      const newQuestions = res.questions.map((q) => ({
+        id: createId('q'),
+        question: q.question,
+        rationale: q.rationale,
+        category: q.category,
+        suggestedOptions: q.suggestedOptions || [],
+        answer: '',
+      }));
+
+      onUpdateIdea({
+        ...idea,
+        updatedAt: new Date().toISOString(),
+        qaSession: {
+          questions: [...questions, ...newQuestions],
+        },
+      });
+      setActiveSubView('qa');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate validation questions.');
+    } finally {
+      setLoadingQuestions(false);
+    }
+  };
+
+  const handleAnswerChange = (questionId: string, answer: string) => {
+    onUpdateIdea({
+      ...idea,
+      updatedAt: new Date().toISOString(),
+      qaSession: {
+        questions: questions.map((q) => (q.id === questionId ? { ...q, answer } : q)),
+      },
+    });
+  };
+
+  const handleCompileReport = async () => {
+    setError(null);
+    setLoadingReport(true);
+    try {
+      const res = await compileValidationReport({
+        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
+        founderProfile,
+        nodes: idea.mindMap.nodes,
+        requiredSkills,
+        questions,
+      });
+
+      onUpdateIdea({
+        ...idea,
+        updatedAt: new Date().toISOString(),
+        validationReport: {
+          ...res,
+          generatedAt: new Date().toISOString(),
+        },
+      });
+      setActiveSubView('report');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to compile validation report.');
+    } finally {
+      setLoadingReport(false);
+    }
+  };
+
+  const handleSetPreference = (pref: UserPreference) => {
+    onUpdateIdea({
+      ...idea,
+      userPreference: pref,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  return (
+    <div className="mx-auto max-w-6xl px-4 sm:px-6 py-6 sm:py-10 pb-24 md:pb-12">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-1.5">
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="inline-flex items-center gap-1 font-medium text-blue-600 hover:text-blue-700"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Ideas</span>
+            </button>
+            <span aria-hidden="true">/</span>
+            <span>Validation</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums">{answeredCount}/{questions.length} answered</span>
+            <span aria-hidden="true">·</span>
+            <span>{founderProfile.skills.length} founder skills active</span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 truncate">
+            {idea.title}
+          </h1>
+        </div>
+
+        {/* Segmented Sub-View Switcher + Primary Compile Action */}
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="inline-flex items-center rounded-lg bg-slate-100 p-1 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setActiveSubView('skills')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap min-h-[34px] ${
+                activeSubView === 'skills'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Skillset ({skillsDoneCount}/{requiredSkills.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubView('qa')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap min-h-[34px] ${
+                activeSubView === 'qa'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Q&A ({questions.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubView('report')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap min-h-[34px] ${
+                activeSubView === 'report'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Verdict Report
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={loadingReport}
+            onClick={handleCompileReport}
+            className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+          >
+            {loadingReport ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Compiling Report...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{report ? 'Re-Compile Report' : 'Compile Validation Report'}</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4 flex items-start gap-3 text-sm text-red-800">
+          <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Warning if Founder Profile has no skills yet */}
+      {founderProfile.skills.length === 0 && (
+        <div className="mt-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs sm:text-sm text-amber-900">
+          Your Founder Profile currently has no skills listed. Adding your skills, experience, and
+          passion in the <strong>Profile</strong> tab significantly improves verdict accuracy.
+        </div>
+      )}
+
+      {/* SUBVIEW 0: Required Skillset Checklist */}
+      {activeSubView === 'skills' && (
+        <div className="mt-8 space-y-5">
+          <RequiredSkillsPanel
+            idea={idea}
+            founderProfile={founderProfile}
+            onUpdateIdea={onUpdateIdea}
+          />
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => setActiveSubView('qa')}
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 transition-colors min-h-[44px]"
+            >
+              <span>Continue to Validation Q&A</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SUBVIEW 1: Validation Q&A */}
+      {activeSubView === 'qa' && (
+        <div className="mt-8 space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">
+                Targeted Refining Questions
+              </h2>
+              <p className="text-sm text-slate-600">
+                Answer Gemini’s questions to test critical assumptions before generating your verdict report.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={loadingQuestions}
+              onClick={handleGenerateQuestions}
+              className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
+            >
+              {loadingQuestions ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                  <span>Generating Questions...</span>
+                </>
+              ) : (
+                <>
+                  <MessageSquarePlus className="w-4 h-4 text-blue-600" />
+                  <span>
+                    {questions.length === 0 ? 'Generate Validation Questions' : 'Ask Deeper Follow-Ups'}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {questions.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-12 text-center">
+              <HelpCircle className="w-9 h-9 text-slate-400 mx-auto mb-3" />
+              <h3 className="text-base font-semibold text-slate-900">
+                No validation questions generated yet
+              </h3>
+              <p className="mt-1.5 text-sm text-slate-600 max-w-lg mx-auto">
+                Gemini will examine your Mind Map ({idea.mindMap.nodes.length} nodes) alongside your
+                Founder Profile to ask probing questions about skill fit, unit economics, and customer reach.
+              </p>
+              <button
+                type="button"
+                disabled={loadingQuestions}
+                onClick={handleGenerateQuestions}
+                className="mt-5 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 transition-colors min-h-[44px]"
+              >
+                {loadingQuestions ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                <span>Start AI Validation Interview</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {questions.map((q, idx) => (
+                <div
+                  key={q.id}
+                  className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500 mb-2">
+                    <span className="font-mono font-semibold text-slate-700">
+                      {String(idx + 1).padStart(2, '0')}. {Q_CATEGORY_LABEL[q.category]}
+                    </span>
+                    <span className={q.answer.trim() ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
+                      {q.answer.trim() ? 'Answered' : 'Pending'}
+                    </span>
+                  </div>
+
+                  <h3 className="text-base font-semibold text-slate-900 leading-snug">
+                    {q.question}
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500 leading-relaxed">
+                    Why this matters: {q.rationale}
+                  </p>
+
+                  {q.suggestedOptions.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {q.suggestedOptions.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => handleAnswerChange(q.id, opt)}
+                          className={`rounded-lg border px-3 py-1.5 text-xs text-left transition-colors min-h-[34px] ${
+                            q.answer === opt
+                              ? 'border-blue-600 bg-blue-50 text-blue-900 font-medium'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <textarea
+                    rows={2}
+                    value={q.answer}
+                    onChange={(e) => handleAnswerChange(q.id, e.target.value)}
+                    placeholder="Type your specific answer or tap one of the quick options above..."
+                    className="mt-3 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none leading-relaxed"
+                  />
+                </div>
+              ))}
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={loadingQuestions}
+                  onClick={handleGenerateQuestions}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
+                >
+                  <MessageSquarePlus className="w-4 h-4" />
+                  <span>Ask 4 More Deepening Questions</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loadingReport}
+                  onClick={handleCompileReport}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors min-h-[44px]"
+                >
+                  {loadingReport ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>Compile Final Verdict Report</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUBVIEW 2: Validation Report */}
+      {activeSubView === 'report' && (
+        <div className="mt-8 space-y-8">
+          {!report ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 sm:p-12 text-center">
+              <ClipboardCheck className="w-10 h-10 text-slate-400 mx-auto mb-3" />
+              <h3 className="text-lg font-semibold text-slate-900">
+                Validation report not compiled yet
+              </h3>
+              <p className="mt-1.5 text-sm text-slate-600 max-w-lg mx-auto">
+                Compile your report to get a clear Works / Needs Pivot / Does Not Work verdict
+                combining market reality with your Founder Profile.
+              </p>
+              <button
+                type="button"
+                disabled={loadingReport}
+                onClick={handleCompileReport}
+                className="mt-5 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors min-h-[44px]"
+              >
+                {loadingReport ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Sparkles className="w-4 h-4" />
+                )}
+                <span>Compile Validation Report Now</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Verdict Banner */}
+              <section
+                className={`rounded-xl border p-6 ${VERDICT_STYLE[report.verdict].borderClass} ${
+                  VERDICT_STYLE[report.verdict].bgClass
+                }`}
+              >
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                  <div className="flex items-start gap-3.5">
+                    {VERDICT_STYLE[report.verdict].icon}
+                    <div>
+                      <p
+                        className={`text-xs font-semibold ${VERDICT_STYLE[report.verdict].badgeClass}`}
+                      >
+                        {VERDICT_STYLE[report.verdict].label}
+                      </p>
+                      <h2 className="mt-1 text-xl sm:text-2xl font-bold text-slate-900 text-balance">
+                        {report.verdictHeadline}
+                      </h2>
+                      <p className="mt-2 text-sm text-slate-700 leading-relaxed max-w-3xl">
+                        {report.executiveSummary}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Personal Preference Quick Mark */}
+                  <div className="shrink-0 rounded-lg border border-slate-200/80 bg-white p-3.5">
+                    <p className="text-xs font-medium text-slate-500 mb-2">
+                      Your Preference Mark
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSetPreference('works')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[34px] ${
+                          idea.userPreference === 'works'
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        <ThumbsUp className="w-3.5 h-3.5" />
+                        <span>Works</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetPreference('pivot')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[34px] ${
+                          idea.userPreference === 'pivot'
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        <span>Pivot</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSetPreference('not_viable')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[34px] ${
+                          idea.userPreference === 'not_viable'
+                            ? 'bg-red-600 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        <ThumbsDown className="w-3.5 h-3.5" />
+                        <span>Drop</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* 4-Column Score Strip */}
+              <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  { label: 'Combined Viability', value: report.overallScore },
+                  { label: 'Skill & Passion Fit', value: report.skillFitScore },
+                  { label: 'Market Opportunity', value: report.marketViabilityScore },
+                  { label: 'Execution Readiness', value: report.executionReadinessScore },
+                ].map((metric) => (
+                  <div
+                    key={metric.label}
+                    className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5"
+                  >
+                    <p className="text-xs font-medium text-slate-500">{metric.label}</p>
+                    <p className="mt-1.5 font-mono text-2xl sm:text-3xl font-semibold text-slate-900 tabular-nums">
+                      {metric.value}
+                      <span className="text-sm font-normal text-slate-400">/100</span>
+                    </p>
+                  </div>
+                ))}
+              </section>
+
+              {/* Founder Skill Alignment */}
+              <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+                <h3 className="text-lg font-semibold text-slate-900">
+                  Founder Skill & Passion Alignment
+                </h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  {report.skillAlignmentAnalysis.founderAdvantageSummary}
+                </p>
+
+                <div className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-6 pt-5 border-t border-slate-100">
+                  <div>
+                    <h4 className="text-xs font-semibold text-emerald-700 mb-2.5">
+                      Matching Strengths You Bring
+                    </h4>
+                    <ul className="space-y-2">
+                      {report.skillAlignmentAnalysis.matchingStrengths.map((item, i) => (
+                        <li key={i} className="flex items-start gap-2 text-sm text-slate-700">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div>
+                    <h4 className="text-xs font-semibold text-red-700 mb-2.5">
+                      Critical Skill or Resource Gaps
+                    </h4>
+                    <ul className="space-y-2">
+                      {report.skillAlignmentAnalysis.criticalGaps.map((item, i) => (
+                        <li key={i} className="flex items-start gap-2 text-sm text-slate-700">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+
+                <div className="mt-5 pt-4 border-t border-slate-100">
+                  <p className="text-xs font-semibold text-slate-700">Passion Sustainability</p>
+                  <p className="mt-1 text-sm text-slate-600 leading-relaxed">
+                    {report.skillAlignmentAnalysis.passionSustainability}
+                  </p>
+                </div>
+              </section>
+
+              {/* Risk Analysis + Next Steps */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <section className="lg:col-span-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+                  <h3 className="text-lg font-semibold text-slate-900 mb-4">Risk Analysis</h3>
+                  <div className="divide-y divide-slate-100">
+                    {report.riskAnalysis.map((r, i) => (
+                      <div key={i} className="py-3.5 first:pt-0 last:pb-0">
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-sm font-semibold text-slate-900">{r.risk}</span>
+                          <span
+                            className={`text-xs font-mono font-medium shrink-0 ${
+                              r.severity === 'High'
+                                ? 'text-red-700'
+                                : r.severity === 'Medium'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-600'
+                            }`}
+                          >
+                            {r.severity} Risk
+                          </span>
+                        </div>
+                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                          Mitigation: {r.mitigation}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                <section className="lg:col-span-6 rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+                  <h3 className="text-lg font-semibold text-slate-900 mb-4">
+                    Actionable Next Steps
+                  </h3>
+                  <div className="divide-y divide-slate-100">
+                    {report.actionableNextSteps.map((s, i) => (
+                      <div key={i} className="py-3.5 first:pt-0 last:pb-0">
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="font-mono text-xs font-semibold text-blue-600">
+                            {String(i + 1).padStart(2, '0')} · {s.timeframe}
+                          </span>
+                        </div>
+                        <p className="text-sm font-medium text-slate-900">{s.step}</p>
+                        <p className="mt-1 text-xs text-slate-500">
+                          Success signal: {s.expectedOutcome}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+
+              {/* Pivot Recommendations & Next Workspace CTA */}
+              <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+                <div className="space-y-2 flex-1">
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Strategic Pivot Options Tailored to Your Profile
+                  </h3>
+                  <ul className="space-y-1.5 text-sm text-slate-600">
+                    {report.pivotRecommendations.map((p, i) => (
+                      <li key={i} className="flex items-start gap-2">
+                        <span className="font-mono text-xs text-slate-400 mt-0.5">
+                          0{i + 1}
+                        </span>
+                        <span>{p}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onProceedToCanvas}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-3 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
+                >
+                  <span>Build Business Lean Canvas</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </section>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

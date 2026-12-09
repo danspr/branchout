@@ -1,0 +1,662 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  Home,
+  LogOut,
+  Plus,
+  Settings,
+  UserCog,
+} from 'lucide-react';
+import {
+  bootstrapMindMap,
+  createIdeaInDb,
+  createProfileInDb,
+  deleteIdeaInDb,
+  deleteProfileInDb,
+  fetchWorkspace,
+  generateRequiredSkills,
+  logoutAccount,
+  savePreferencesToDb,
+  setActiveIdeaInDb,
+  setAuthToken,
+  updateIdeaInDb,
+  updateProfileInDb,
+} from './api';
+import { AuthScreen } from './components/AuthScreen';
+import { HomeWorkspace } from './components/HomeWorkspace';
+import { IdeaDetailShell } from './components/IdeaDetailShell';
+import { NewIdeaModal } from './components/NewIdeaModal';
+import { OfflineIndicator } from './components/PWAControls';
+import { ProfileBuilderView } from './components/ProfileBuilderView';
+import { SettingsView } from './components/SettingsView';
+import {
+  buildSampleProfileAndIdea,
+  createId,
+  createNewIdeaRecord,
+  DEFAULT_APP_PREFERENCES,
+  layoutChildNodes,
+  mergeFounderProfiles,
+} from './storage';
+import type {
+  AppPreferences,
+  AuthUser,
+  IdeaDetailTab,
+  IdeaProfileContext,
+  IdeaRecord,
+  NamedFounderProfile,
+  RequiredSkillItem,
+  TopView,
+} from './types';
+
+const GLOBAL_NAV_ITEMS: { id: 'home' | 'profiles'; label: string; icon: React.ReactNode }[] = [
+  {
+    id: 'home',
+    label: 'Home',
+    icon: <Home className="w-5 h-5" />,
+  },
+  {
+    id: 'profiles',
+    label: 'Profile Builder',
+    icon: <UserCog className="w-5 h-5" />,
+  },
+];
+
+export default function App() {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [founderProfiles, setFounderProfiles] = useState<NamedFounderProfile[]>([]);
+  const [appPreferences, setAppPreferences] = useState<AppPreferences>(DEFAULT_APP_PREFERENCES);
+  const [ideas, setIdeas] = useState<IdeaRecord[]>([]);
+  const [activeIdeaId, setActiveIdeaId] = useState<string | null>(null);
+  const [topView, setTopView] = useState<TopView>('home');
+  const [ideaSection, setIdeaSection] = useState<IdeaDetailTab>('mindmap');
+  const [isHydrating, setIsHydrating] = useState(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
+  const profileTimersRef = useRef<Map<string, number>>(new Map());
+  const ideaTimersRef = useRef<Map<string, number>>(new Map());
+  const profileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const hydrateWorkspace = useCallback(async () => {
+    setIsHydrating(true);
+    setDbError(null);
+    try {
+      const ws = await fetchWorkspace();
+      setFounderProfiles(ws.founderProfiles || []);
+      setAppPreferences(ws.appPreferences || DEFAULT_APP_PREFERENCES);
+      setIdeas(ws.ideas || []);
+      setActiveIdeaId(ws.activeIdeaId ?? null);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Unable to load workspace from SQLite.');
+    } finally {
+      setIsHydrating(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      profileTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+      ideaTimersRef.current.forEach((timerId) => window.clearTimeout(timerId));
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+
+    const handlePointerDown = (event: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setProfileMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [profileMenuOpen]);
+
+  const handleAuthenticated = async (token: string, user: AuthUser) => {
+    setAuthToken(token);
+    setAuthUser(user);
+    setTopView('home');
+    setIdeaSection('mindmap');
+    setProfileMenuOpen(false);
+    await hydrateWorkspace();
+  };
+
+  const handleLogout = async () => {
+    setProfileMenuOpen(false);
+    try {
+      await logoutAccount();
+    } catch {
+      // ignore logout network errors
+    }
+    setAuthToken(null);
+    setAuthUser(null);
+    setFounderProfiles([]);
+    setAppPreferences(DEFAULT_APP_PREFERENCES);
+    setIdeas([]);
+    setActiveIdeaId(null);
+    setTopView('home');
+    setIdeaSection('mindmap');
+  };
+
+  const activeIdea = useMemo(
+    () => ideas.find((item) => item.id === activeIdeaId) ?? null,
+    [ideas, activeIdeaId]
+  );
+
+  if (!authUser) {
+    return (
+      <>
+        <AuthScreen onAuthenticated={handleAuthenticated} />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const userInitials =
+    authUser.name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? '')
+      .join('') || 'VA';
+
+  const handleCreateProfile = async (payload: {
+    name: string;
+    roleLabel: string;
+    skills: string[];
+    experience: string;
+    passion: string;
+    constraints: string;
+    isDefault: boolean;
+  }): Promise<NamedFounderProfile> => {
+    const saved = await createProfileInDb(payload);
+    setFounderProfiles((prev) => {
+      const normalized = saved.isDefault
+        ? prev.map((p) => ({ ...p, isDefault: false }))
+        : prev;
+      return [saved, ...normalized.filter((p) => p.id !== saved.id)];
+    });
+    return saved;
+  };
+
+  const handleUpdateProfile = (updated: NamedFounderProfile) => {
+    setFounderProfiles((prev) =>
+      prev.map((item) => {
+        if (item.id === updated.id) return updated;
+        return updated.isDefault ? { ...item, isDefault: false } : item;
+      })
+    );
+
+    const existingTimer = profileTimersRef.current.get(updated.id);
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+    }
+    const timerId = window.setTimeout(() => {
+      updateProfileInDb(updated)
+        .then((saved) => {
+          setFounderProfiles((prev) =>
+            prev.map((item) => {
+              if (item.id === saved.id) return saved;
+              return saved.isDefault ? { ...item, isDefault: false } : item;
+            })
+          );
+        })
+        .catch((err) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to save profile.');
+        });
+      profileTimersRef.current.delete(updated.id);
+    }, 350);
+    profileTimersRef.current.set(updated.id, timerId);
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    const pendingTimer = profileTimersRef.current.get(id);
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer);
+      profileTimersRef.current.delete(id);
+    }
+
+    try {
+      const res = await deleteProfileInDb(id);
+      setFounderProfiles(res.profiles);
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to delete profile.');
+    }
+  };
+
+  const handleChangePreferences = (patch: Partial<AppPreferences>) => {
+    setAppPreferences((prev) => ({ ...prev, ...patch }));
+    savePreferencesToDb(patch)
+      .then((saved) => {
+        setAppPreferences(saved);
+      })
+      .catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to save settings.');
+      });
+  };
+
+  const handleUpdateIdea = (updated: IdeaRecord) => {
+    setIdeas((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+
+    const existingTimer = ideaTimersRef.current.get(updated.id);
+    if (existingTimer) {
+      window.clearTimeout(existingTimer);
+    }
+    const timerId = window.setTimeout(() => {
+      updateIdeaInDb(updated).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to save idea.');
+      });
+      ideaTimersRef.current.delete(updated.id);
+    }, 350);
+    ideaTimersRef.current.set(updated.id, timerId);
+  };
+
+  const handleDeleteIdea = async (id: string) => {
+    const pendingTimer = ideaTimersRef.current.get(id);
+    if (pendingTimer) {
+      window.clearTimeout(pendingTimer);
+      ideaTimersRef.current.delete(id);
+    }
+
+    setIdeas((prev) => prev.filter((item) => item.id !== id));
+
+    if (activeIdeaId === id && topView === 'idea') {
+      setTopView('home');
+    }
+
+    try {
+      const res = await deleteIdeaInDb(id);
+      if (activeIdeaId === id) {
+        setActiveIdeaId(res.activeIdeaId);
+      }
+    } catch (err) {
+      setDbError(err instanceof Error ? err.message : 'Failed to delete idea.');
+    }
+  };
+
+  const handleOpenIdeaTab = (id: string, tab: IdeaDetailTab) => {
+    setActiveIdeaId(id);
+    setIdeaSection(tab);
+    setTopView('idea');
+    setActiveIdeaInDb(id).catch((err) => {
+      console.error('Active idea sync failed:', err);
+    });
+  };
+
+  const handleCreateIdea = async (payload: {
+    title: string;
+    summary: string;
+    targetMarket: string;
+    autoExpand: boolean;
+    profileContext: IdeaProfileContext;
+    mergedProfile: ReturnType<typeof mergeFounderProfiles>;
+  }) => {
+    let record = createNewIdeaRecord({
+      title: payload.title,
+      summary: payload.summary,
+      targetMarket: payload.targetMarket,
+      profileContext: payload.profileContext,
+    });
+
+    if (payload.autoExpand) {
+      const root = record.mindMap.nodes[0];
+      const result = await bootstrapMindMap(
+        { title: record.title, summary: record.summary, targetMarket: record.targetMarket },
+        payload.mergedProfile
+      );
+      const { addedNodes, addedEdges } = layoutChildNodes(
+        root,
+        record.mindMap.nodes,
+        result.nodes.map((n) => ({ ...n, aiGenerated: true }))
+      );
+      const requiredSkills: RequiredSkillItem[] = Array.isArray(result.requiredSkills)
+        ? result.requiredSkills.map((s) => ({
+            id: createId('req'),
+            skill: s.skill,
+            category: s.category,
+            importance: s.importance,
+            whyNeeded: s.whyNeeded,
+            matchedWithProfile: s.matchedWithProfile,
+            userCompleted: Boolean(s.matchedWithProfile),
+          }))
+        : [];
+
+      record = {
+        ...record,
+        requiredSkills,
+        mindMap: {
+          nodes: [...record.mindMap.nodes, ...addedNodes],
+          edges: [...record.mindMap.edges, ...addedEdges],
+        },
+      };
+    } else {
+      try {
+        const skillRes = await generateRequiredSkills({
+          idea: { title: record.title, summary: record.summary, targetMarket: record.targetMarket },
+          founderProfile: payload.mergedProfile,
+          nodes: record.mindMap.nodes,
+        });
+        record = {
+          ...record,
+          requiredSkills: skillRes.requiredSkills.map((s) => ({
+            id: createId('req'),
+            skill: s.skill,
+            category: s.category,
+            importance: s.importance,
+            whyNeeded: s.whyNeeded,
+            matchedWithProfile: s.matchedWithProfile,
+            userCompleted: Boolean(s.matchedWithProfile),
+          })),
+        };
+      } catch {
+        // Keep creation resilient if AI is temporarily unavailable
+      }
+    }
+
+    const saved = await createIdeaInDb(record);
+    setIdeas((prev) => [saved, ...prev]);
+    setActiveIdeaId(saved.id);
+    setIdeaSection('mindmap');
+    setTopView('idea');
+  };
+
+  const handleLoadSample = async () => {
+    const { profile, idea } = buildSampleProfileAndIdea();
+    const savedProfile = await createProfileInDb({
+      name: profile.name,
+      roleLabel: profile.roleLabel,
+      skills: profile.skills,
+      experience: profile.experience,
+      passion: profile.passion,
+      constraints: profile.constraints,
+      isDefault: founderProfiles.length === 0,
+    });
+    setFounderProfiles((prev) => [savedProfile, ...prev]);
+
+    const sampleWithSavedProfile: IdeaRecord = {
+      ...idea,
+      profileContext: {
+        mode: 'single',
+        selectedProfileIds: [savedProfile.id],
+        label: savedProfile.name,
+      },
+    };
+    const savedIdea = await createIdeaInDb(sampleWithSavedProfile);
+    setIdeas((prev) => [savedIdea, ...prev]);
+    setActiveIdeaId(savedIdea.id);
+    setIdeaSection('mindmap');
+    setTopView('idea');
+  };
+
+  const resolvedView: TopView = topView === 'idea' && !activeIdea ? 'home' : topView;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      {/* Global Top Bar: Brand | Home & Profile Builder | New Idea + Top-Right User Menu */}
+      <header className="sticky top-0 z-30 h-12 md:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 md:gap-8">
+        <button
+          type="button"
+          onClick={() => setTopView('home')}
+          className="text-lg font-bold tracking-tight text-slate-900 font-display whitespace-nowrap shrink-0 text-left"
+        >
+          VentureAtlas
+        </button>
+
+        {/* Desktop Primary Nav: Home & Profile Builder */}
+        <nav className="hidden md:flex items-center gap-6" aria-label="Primary Navigation">
+          {GLOBAL_NAV_ITEMS.map((item) => {
+            const isActive = resolvedView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTopView(item.id)}
+                className={`relative py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  isActive ? 'text-slate-900' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <span>{item.label}</span>
+                {isActive && (
+                  <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 rounded-full" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Top-Right Actions: New Idea + Profile Menu (with App Settings & Logout) */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsNewModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 sm:px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[36px] md:min-h-[40px]"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Idea</span>
+          </button>
+
+          <div className="relative" ref={profileMenuRef}>
+            <button
+              type="button"
+              onClick={() => setProfileMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={profileMenuOpen}
+              aria-label="Account menu"
+              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 min-h-[36px] md:min-h-[40px]"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-[11px] font-semibold text-white">
+                {userInitials}
+              </span>
+              <span className="hidden sm:inline max-w-[120px] truncate text-slate-900">
+                {authUser.name}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                  profileMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {profileMenuOpen && (
+              <div
+                role="menu"
+                aria-label="User Profile Menu"
+                className="absolute right-0 mt-2 w-60 rounded-xl border border-slate-200 bg-white shadow-lg py-1.5 z-50"
+              >
+                <div className="px-3.5 py-2.5 border-b border-slate-100">
+                  <p className="text-xs font-semibold text-slate-900 truncate">{authUser.name}</p>
+                  <p className="text-[11px] text-slate-500 truncate">{authUser.email}</p>
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setTopView('profiles');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
+                >
+                  <UserCog className="w-4 h-4 text-slate-400" />
+                  <span>Profile Builder ({founderProfiles.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setTopView('settings');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
+                >
+                  <Settings className="w-4 h-4 text-slate-400" />
+                  <span>Application Settings</span>
+                </button>
+
+                <div className="my-1 border-t border-slate-100" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleLogout}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-xs font-medium text-red-600 hover:bg-red-50 transition-colors min-h-[44px]"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Log Out</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {dbError && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 text-center">
+          Workspace notice: {dbError}
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="flex-1 flex flex-col">
+        {isHydrating ? (
+          <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-12 space-y-4">
+            <div className="h-8 w-64 rounded-lg bg-slate-200 animate-pulse" />
+            <div className="h-48 w-full rounded-xl bg-slate-200/70 animate-pulse" />
+          </div>
+        ) : (
+          <>
+            {resolvedView === 'home' && (
+              <HomeWorkspace
+                user={authUser}
+                founderProfiles={founderProfiles}
+                preferences={appPreferences}
+                ideas={ideas}
+                activeIdeaId={activeIdeaId}
+                onNewIdea={() => setIsNewModalOpen(true)}
+                onOpenIdeaTab={handleOpenIdeaTab}
+                onUpdateIdea={handleUpdateIdea}
+                onDeleteIdea={handleDeleteIdea}
+                onLoadSample={handleLoadSample}
+                onOpenProfileBuilder={() => setTopView('profiles')}
+              />
+            )}
+
+            {resolvedView === 'idea' && activeIdea && (
+              <IdeaDetailShell
+                idea={activeIdea}
+                activeSection={ideaSection}
+                allProfiles={founderProfiles}
+                preferences={appPreferences}
+                onSelectSection={setIdeaSection}
+                onBackHome={() => setTopView('home')}
+                onUpdateIdea={handleUpdateIdea}
+                onNewIdea={() => setIsNewModalOpen(true)}
+                onOpenProfileBuilder={() => setTopView('profiles')}
+              />
+            )}
+
+            {resolvedView === 'profiles' && (
+              <ProfileBuilderView
+                profiles={founderProfiles}
+                onCreateProfile={handleCreateProfile}
+                onUpdateProfile={handleUpdateProfile}
+                onDeleteProfile={handleDeleteProfile}
+                onLoadSample={handleLoadSample}
+                onCreateIdea={() => setIsNewModalOpen(true)}
+                onBackHome={() => setTopView('home')}
+              />
+            )}
+
+            {resolvedView === 'settings' && (
+              <SettingsView
+                user={authUser}
+                preferences={appPreferences}
+                profileCount={founderProfiles.length}
+                onChangePreferences={handleChangePreferences}
+                onOpenProfileBuilder={() => setTopView('profiles')}
+                onBackHome={() => setTopView('home')}
+                onLogout={handleLogout}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Fixed Mobile Bottom Bar for Home / Profile Builder / Settings */}
+      {resolvedView !== 'idea' && (
+        <nav
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
+          aria-label="Mobile Navigation"
+        >
+          <div className="grid grid-cols-4 h-14 items-center">
+            <button
+              type="button"
+              onClick={() => setTopView('home')}
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
+                resolvedView === 'home' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Home className="w-5 h-5" />
+              <span className="text-[10px] font-medium tracking-tight mt-0.5">Home</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsNewModalOpen(true)}
+              className="flex flex-col items-center justify-center h-full min-h-[44px] text-slate-700 hover:text-blue-600 transition-colors"
+            >
+              <Plus className="w-5 h-5" />
+              <span className="text-[10px] font-medium tracking-tight mt-0.5">New Idea</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTopView('profiles')}
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
+                resolvedView === 'profiles' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <UserCog className="w-5 h-5" />
+              <span className="text-[10px] font-medium tracking-tight mt-0.5">Profiles</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTopView('settings')}
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] transition-colors ${
+                resolvedView === 'settings' ? 'text-blue-600' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Settings className="w-5 h-5" />
+              <span className="text-[10px] font-medium tracking-tight mt-0.5">Settings</span>
+            </button>
+          </div>
+        </nav>
+      )}
+
+      <NewIdeaModal
+        isOpen={isNewModalOpen}
+        profiles={founderProfiles}
+        preferences={appPreferences}
+        onClose={() => setIsNewModalOpen(false)}
+        onOpenProfileBuilder={() => setTopView('profiles')}
+        onSubmit={handleCreateIdea}
+      />
+
+      <OfflineIndicator />
+    </div>
+  );
+}

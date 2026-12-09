@@ -1,0 +1,303 @@
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  Loader2,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { generateRequiredSkills } from '../api';
+import { createId } from '../storage';
+import type {
+  FounderProfile,
+  IdeaRecord,
+  RequiredSkillCategory,
+  RequiredSkillItem,
+} from '../types';
+
+interface RequiredSkillsPanelProps {
+  idea: IdeaRecord;
+  founderProfile: FounderProfile;
+  onUpdateIdea: (updated: IdeaRecord) => void;
+  compact?: boolean;
+}
+
+const SKILL_CATEGORIES: RequiredSkillCategory[] = [
+  'Technical',
+  'Sales & Growth',
+  'Operations',
+  'Domain & Compliance',
+  'Finance & Strategy',
+];
+
+export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
+  idea,
+  founderProfile,
+  onUpdateIdea,
+  compact = false,
+}) => {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [newSkillText, setNewSkillText] = useState('');
+  const [newSkillCategory, setNewSkillCategory] = useState<RequiredSkillCategory>('Technical');
+
+  const skills = idea.requiredSkills || [];
+  const doneCount = skills.filter((s) => s.userCompleted).length;
+  const pct = skills.length > 0 ? Math.round((doneCount / skills.length) * 100) : 0;
+
+  const handleGenerate = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await generateRequiredSkills({
+        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
+        founderProfile,
+        nodes: idea.mindMap.nodes,
+      });
+
+      // Preserve userCompleted status if a similarly named skill already existed
+      const existingByLower = new Map(
+        skills.map((s) => [s.skill.toLowerCase(), s.userCompleted])
+      );
+
+      const nextSkills: RequiredSkillItem[] = res.requiredSkills.map((item) => {
+        const prevDone = existingByLower.get(item.skill.toLowerCase());
+        return {
+          id: createId('req'),
+          skill: item.skill,
+          category: item.category,
+          importance: item.importance,
+          whyNeeded: item.whyNeeded,
+          matchedWithProfile: item.matchedWithProfile,
+          userCompleted: prevDone !== undefined ? prevDone : Boolean(item.matchedWithProfile),
+        };
+      });
+
+      onUpdateIdea({
+        ...idea,
+        requiredSkills: nextSkills,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate required skillset.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggleSkillDone = (skillId: string) => {
+    onUpdateIdea({
+      ...idea,
+      requiredSkills: skills.map((s) =>
+        s.id === skillId ? { ...s, userCompleted: !s.userCompleted } : s
+      ),
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleAddCustom = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newSkillText.trim();
+    if (!clean) return;
+    const item: RequiredSkillItem = {
+      id: createId('req'),
+      skill: clean,
+      category: newSkillCategory,
+      importance: 'Important',
+      whyNeeded: 'Added manually to track execution readiness.',
+      matchedWithProfile: founderProfile.skills.some((s) =>
+        s.toLowerCase().includes(clean.toLowerCase())
+      ),
+      userCompleted: false,
+    };
+    onUpdateIdea({
+      ...idea,
+      requiredSkills: [...skills, item],
+      updatedAt: new Date().toISOString(),
+    });
+    setNewSkillText('');
+  };
+
+  const handleDeleteSkill = (skillId: string) => {
+    onUpdateIdea({
+      ...idea,
+      requiredSkills: skills.filter((s) => s.id !== skillId),
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  return (
+    <div className={compact ? 'space-y-4' : 'rounded-xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5'}>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <span>Required Skillset Checklist</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono font-semibold text-slate-800 tabular-nums">
+              {doneCount}/{skills.length} Done ({pct}%)
+            </span>
+          </div>
+          <h3 className="text-base sm:text-lg font-semibold text-slate-900 mt-0.5">
+            Skills Needed to Run This Idea
+          </h3>
+        </div>
+
+        <button
+          type="button"
+          disabled={loading}
+          onClick={handleGenerate}
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[38px]"
+        >
+          {loading ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+              <span>Analyzing Skills...</span>
+            </>
+          ) : (
+            <>
+              <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+              <span>{skills.length === 0 ? 'Generate Required Skills' : 'Refresh Skills with AI'}</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Progress bar */}
+      {skills.length > 0 && (
+        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+          <div
+            className="h-full bg-emerald-600 transition-all duration-200"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 flex items-start gap-2 text-xs text-red-800">
+          <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {skills.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center">
+          <p className="text-sm font-medium text-slate-800">
+            No required skillset generated for this idea yet
+          </p>
+          <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
+            Click &ldquo;Generate Required Skills&rdquo; so Gemini identifies the critical technical,
+            sales, and operational skills needed—and check off what you already have ready.
+          </p>
+        </div>
+      ) : (
+        <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
+          {skills.map((item) => (
+            <div
+              key={item.id}
+              className={`p-3.5 sm:p-4 flex items-start justify-between gap-3 transition-colors ${
+                item.userCompleted ? 'bg-emerald-50/35' : 'bg-white'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => toggleSkillDone(item.id)}
+                className="flex items-start gap-3 text-left flex-1 min-w-0 min-h-[44px]"
+                aria-pressed={item.userCompleted}
+              >
+                <span
+                  className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
+                    item.userCompleted
+                      ? 'border-emerald-600 bg-emerald-600 text-white'
+                      : 'border-slate-300 bg-white text-transparent hover:border-slate-400'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </span>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 mb-0.5">
+                    <span
+                      className={
+                        item.importance === 'Critical'
+                          ? 'font-semibold text-red-700'
+                          : item.importance === 'Important'
+                            ? 'font-semibold text-amber-700'
+                            : 'text-slate-600'
+                      }
+                    >
+                      {item.importance}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{item.category}</span>
+                    {item.matchedWithProfile && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-blue-700 font-medium">Matches your profile</span>
+                      </>
+                    )}
+                    <span aria-hidden="true">·</span>
+                    <span className={item.userCompleted ? 'text-emerald-700 font-semibold' : 'text-slate-500'}>
+                      {item.userCompleted ? 'Done' : 'Not Done'}
+                    </span>
+                  </div>
+
+                  <p
+                    className={`text-sm font-semibold ${
+                      item.userCompleted ? 'text-slate-900' : 'text-slate-900'
+                    }`}
+                  >
+                    {item.skill}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">
+                    {item.whyNeeded}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleDeleteSkill(item.id)}
+                className="p-2 text-slate-400 hover:text-red-600 rounded-md min-h-[38px] min-w-[38px] flex items-center justify-center shrink-0"
+                aria-label={`Remove ${item.skill}`}
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Manual add custom required skill */}
+      <form onSubmit={handleAddCustom} className="flex flex-col sm:flex-row gap-2">
+        <input
+          type="text"
+          value={newSkillText}
+          onChange={(e) => setNewSkillText(e.target.value)}
+          placeholder="Add custom required skill..."
+          className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none min-h-[40px]"
+        />
+        <select
+          value={newSkillCategory}
+          onChange={(e) => setNewSkillCategory(e.target.value as RequiredSkillCategory)}
+          aria-label="Skill category"
+          className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700 focus:border-blue-600 focus:outline-none min-h-[40px]"
+        >
+          {SKILL_CATEGORIES.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+        <button
+          type="submit"
+          disabled={!newSkillText.trim()}
+          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>Add Skill</span>
+        </button>
+      </form>
+    </div>
+  );
+};
