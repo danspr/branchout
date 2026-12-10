@@ -9,11 +9,13 @@ import {
   UserCog,
 } from 'lucide-react';
 import {
+  ApiError,
   bootstrapMindMap,
   createIdeaInDb,
   createProfileInDb,
   deleteIdeaInDb,
   deleteProfileInDb,
+  fetchCurrentUser,
   fetchWorkspace,
   generateRequiredSkills,
   logoutAccount,
@@ -55,10 +57,40 @@ import type {
   TopView,
 } from './types';
 
+const NAV_STATE_KEY = 'branchout_nav_state_v1';
+
+function loadSavedNavState(): { topView: TopView; ideaSection: IdeaDetailTab } {
+  try {
+    const raw = localStorage.getItem(NAV_STATE_KEY);
+    if (!raw) return { topView: 'home', ideaSection: 'mindmap' };
+    const parsed = JSON.parse(raw) as { topView?: string; ideaSection?: string };
+    const validTop: TopView[] = ['home', 'idea', 'profiles', 'settings'];
+    const validSection: IdeaDetailTab[] = ['mindmap', 'validation', 'canvas', 'chat'];
+    return {
+      topView: validTop.includes(parsed.topView as TopView) ? (parsed.topView as TopView) : 'home',
+      ideaSection: validSection.includes(parsed.ideaSection as IdeaDetailTab)
+        ? (parsed.ideaSection as IdeaDetailTab)
+        : 'mindmap',
+    };
+  } catch {
+    return { topView: 'home', ideaSection: 'mindmap' };
+  }
+}
+
+function saveNavState(topView: TopView, ideaSection: IdeaDetailTab): void {
+  try {
+    localStorage.setItem(NAV_STATE_KEY, JSON.stringify({ topView, ideaSection }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function AppShell() {
   const { lang, setLang, t } = useI18n();
   const { notify } = useToast();
+  const initialNav = useMemo(() => loadSavedNavState(), []);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [founderProfiles, setFounderProfiles] = useState<NamedFounderProfile[]>([]);
   const [appPreferences, setAppPreferences] = useState<AppPreferences>(() => ({
     ...DEFAULT_APP_PREFERENCES,
@@ -66,8 +98,8 @@ function AppShell() {
   }));
   const [ideas, setIdeas] = useState<IdeaRecord[]>([]);
   const [activeIdeaId, setActiveIdeaId] = useState<string | null>(null);
-  const [topView, setTopView] = useState<TopView>('home');
-  const [ideaSection, setIdeaSection] = useState<IdeaDetailTab>('mindmap');
+  const [topView, setTopView] = useState<TopView>(initialNav.topView);
+  const [ideaSection, setIdeaSection] = useState<IdeaDetailTab>(initialNav.ideaSection);
   const [isHydrating, setIsHydrating] = useState(false);
   const [dbError, setDbError] = useState<string | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
@@ -90,11 +122,46 @@ function AppShell() {
       setIdeas(ws.ideas || []);
       setActiveIdeaId(ws.activeIdeaId ?? null);
     } catch (err) {
-      setDbError(err instanceof Error ? err.message : 'Unable to load workspace.');
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthToken(null);
+        setAuthUser(null);
+      } else {
+        setDbError(err instanceof Error ? err.message : 'Unable to load workspace.');
+      }
     } finally {
       setIsHydrating(false);
     }
   }, [setLang]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { user } = await fetchCurrentUser();
+        if (cancelled) return;
+        setAuthUser(user);
+        await hydrateWorkspace();
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthToken(null);
+        }
+        setAuthUser(null);
+      } finally {
+        if (!cancelled) {
+          setIsCheckingAuth(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrateWorkspace]);
+
+  useEffect(() => {
+    if (!authUser) return;
+    saveNavState(topView, ideaSection);
+  }, [authUser, topView, ideaSection]);
 
   useEffect(() => {
     return () => {
@@ -149,6 +216,11 @@ function AppShell() {
       // ignore logout network errors
     }
     setAuthToken(null);
+    try {
+      localStorage.removeItem(NAV_STATE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setAuthUser(null);
     setFounderProfiles([]);
     setAppPreferences({ ...DEFAULT_APP_PREFERENCES, language: lang });
@@ -184,6 +256,20 @@ function AppShell() {
     () => ideas.find((item) => item.id === activeIdeaId) ?? null,
     [ideas, activeIdeaId]
   );
+
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-dvh w-full bg-slate-50 flex flex-col items-center justify-center gap-3 px-4">
+        <BranchOutLogo size={42} />
+        <p className="font-display text-lg font-bold tracking-tight text-slate-900">
+          {t.brandName}
+        </p>
+        <div className="h-1.5 w-28 overflow-hidden rounded-full bg-slate-200">
+          <div className="h-full w-1/2 animate-pulse rounded-full bg-blue-600" />
+        </div>
+      </div>
+    );
+  }
 
   if (!authUser) {
     return (
@@ -449,7 +535,8 @@ function AppShell() {
   return (
     <div className="min-h-dvh w-full max-w-full flex flex-col bg-slate-50 text-slate-900 overflow-x-clip">
       {/* Global Top Bar: Brand | Home & Profile Builder | Desktop New Idea + Top-Right User Menu */}
-      <header className="sticky top-0 z-30 h-12 md:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-3 md:gap-8">
+      <header className="sticky top-0 z-30 pt-safe bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div className="h-12 md:h-16 px-4 sm:px-6 flex items-center justify-between gap-3 md:gap-8">
         <button
           type="button"
           onClick={() => setTopView('home')}
@@ -605,6 +692,7 @@ function AppShell() {
               </div>
             )}
           </div>
+        </div>
         </div>
       </header>
 

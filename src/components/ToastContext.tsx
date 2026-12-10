@@ -56,7 +56,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       {toasts.length > 0 && (
         <div
-          className="fixed top-14 md:top-20 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-[80] flex flex-col gap-2 pointer-events-none"
+          className="fixed top-[calc(3.5rem+env(safe-area-inset-top,0px))] md:top-20 left-4 right-4 sm:left-auto sm:right-6 sm:w-96 z-[80] flex flex-col gap-2 pointer-events-none"
           aria-live="polite"
           aria-atomic="false"
         >

@@ -1059,7 +1059,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
             if (e.target === e.currentTarget) setShowInspectorMobile(false);
           }}
         >
-          <div className="w-full h-dvh md:h-auto md:max-h-[88dvh] md:max-w-lg bg-white md:rounded-2xl p-5 md:border md:border-slate-200 md:shadow-2xl flex flex-col">
+          <div className="w-full h-dvh md:h-auto md:max-h-[88dvh] md:max-w-lg bg-white md:rounded-2xl pt-safe-modal px-5 pb-safe-footer md:p-5 md:border md:border-slate-200 md:shadow-2xl flex flex-col">
             {inspectorBody}
           </div>
         </div>
@@ -1073,7 +1073,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
           aria-modal="true"
           aria-label={t.mindMap.requiredSkillsetTitle}
         >
-          <div className="w-full h-dvh md:h-auto md:max-w-2xl md:max-h-[86dvh] md:rounded-2xl bg-white px-5 sm:px-6 pt-5 sm:pt-6 pb-safe-footer md:border md:border-slate-200 md:shadow-2xl flex flex-col">
+          <div className="w-full h-dvh md:h-auto md:max-w-2xl md:max-h-[86dvh] md:rounded-2xl bg-white px-5 sm:px-6 pt-safe-modal md:pt-6 pb-safe-footer md:border md:border-slate-200 md:shadow-2xl flex flex-col">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 shrink-0">
               <h2 className="text-base font-bold text-slate-900 truncate">
                 {t.mindMap.requiredSkillsetTitle} — {idea.title}

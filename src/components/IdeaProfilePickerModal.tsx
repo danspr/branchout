@@ -133,7 +133,7 @@ export const IdeaProfilePickerModal: React.FC<IdeaProfilePickerModalProps> = ({
     >
       <div className="w-full h-dvh md:h-auto md:max-w-md bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl md:max-h-[88dvh] flex flex-col">
         {/* Top bar */}
-        <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-2 shrink-0">
+        <div className="px-5 pt-safe-modal pb-4 md:py-4 border-b border-slate-100 flex items-start justify-between gap-2 shrink-0">
           <div className="min-w-0">
             <h3 className="text-base sm:text-lg font-bold text-slate-900">
               {t.ideaShell.modalTitle}

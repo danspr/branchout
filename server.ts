@@ -45,7 +45,41 @@ interface AuthedRequest extends express.Request {
 }
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '10mb' }));
+
+const SESSION_COOKIE_NAME = 'branchout_session';
+const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function isHttpsRequest(req: express.Request): boolean {
+  if (req.secure) return true;
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  if (typeof forwardedProto === 'string') {
+    return forwardedProto.split(',')[0].trim().toLowerCase() === 'https';
+  }
+  return false;
+}
+
+function setSessionCookie(req: express.Request, res: express.Response, token: string): void {
+  const https = isHttpsRequest(req);
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    path: '/',
+    maxAge: SESSION_MAX_AGE_MS,
+    sameSite: https ? 'none' : 'lax',
+    secure: https,
+  });
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response): void {
+  const https = isHttpsRequest(req);
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    path: '/',
+    sameSite: https ? 'none' : 'lax',
+    secure: https,
+  });
+}
 
 function extractBearerToken(req: express.Request): string | null {
   const header = req.headers.authorization;
@@ -54,12 +88,30 @@ function extractBearerToken(req: express.Request): string | null {
   return token || null;
 }
 
+function extractCookieToken(req: express.Request): string | null {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    if (part.slice(0, eqIdx).trim() === SESSION_COOKIE_NAME) {
+      const val = decodeURIComponent(part.slice(eqIdx + 1).trim());
+      return val || null;
+    }
+  }
+  return null;
+}
+
+function extractSessionToken(req: express.Request): string | null {
+  return extractBearerToken(req) || extractCookieToken(req);
+}
+
 function requireAuth(
   req: AuthedRequest,
   res: express.Response,
   next: express.NextFunction
 ) {
-  const token = extractBearerToken(req);
+  const token = extractSessionToken(req);
   if (!token) {
     res.status(401).json({ error: 'Authentication required. Please sign in.' });
     return;
@@ -219,6 +271,7 @@ app.post('/api/auth/register', (req, res) => {
 
     const user = createUserInDb({ name, email, password });
     const token = createSessionForUser(user.id);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user });
   } catch (err) {
     handleApiError(res, err);
@@ -238,6 +291,7 @@ app.post('/api/auth/login', (req, res) => {
       return;
     }
     const token = createSessionForUser(user.id);
+    setSessionCookie(req, res, token);
     res.json({ token, user });
   } catch (err) {
     handleApiError(res, err);
@@ -246,10 +300,11 @@ app.post('/api/auth/login', (req, res) => {
 
 app.post('/api/auth/logout', (req: AuthedRequest, res) => {
   try {
-    const token = extractBearerToken(req);
+    const token = extractSessionToken(req);
     if (token) {
       deleteSessionByToken(token);
     }
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   } catch (err) {
     handleApiError(res, err);

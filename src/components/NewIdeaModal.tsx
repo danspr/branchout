@@ -170,7 +170,7 @@ export const NewIdeaModal: React.FC<NewIdeaModalProps> = ({
     >
       <div className="w-full min-h-dvh md:min-h-0 md:h-auto md:max-w-2xl bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl md:max-h-[90dvh] flex flex-col md:overflow-hidden">
         {/* Sticky Clean Header */}
-        <div className="sticky top-0 z-10 px-5 sm:px-7 py-3.5 sm:py-4 border-b border-slate-100 flex items-center justify-between gap-4 shrink-0 bg-white/95 backdrop-blur-md">
+        <div className="sticky top-0 z-10 px-5 sm:px-7 pt-safe-modal pb-3.5 sm:pb-4 md:py-4 border-b border-slate-100 flex items-center justify-between gap-4 shrink-0 bg-white/95 backdrop-blur-md">
           <div className="min-w-0">
             <h2
               id="new-idea-heading"

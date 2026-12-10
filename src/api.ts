@@ -18,15 +18,42 @@ import type {
   ValidationReport,
 } from './types';
 
-// Kept strictly in JS memory (never written to localStorage/sessionStorage)
-let memoryAuthToken: string | null = null;
+const AUTH_TOKEN_KEY = 'branchout_session_token_v1';
+
+function loadStoredToken(): string | null {
+  try {
+    const val = localStorage.getItem(AUTH_TOKEN_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+let memoryAuthToken: string | null = loadStoredToken();
 
 export function setAuthToken(token: string | null) {
   memoryAuthToken = token;
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors in restricted environments
+  }
 }
 
 export function getAuthToken(): string | null {
   return memoryAuthToken;
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
 }
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
@@ -39,12 +66,13 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   }
 
   const res = await fetch(url, {
+    credentials: 'include',
     ...options,
     headers,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || `Request failed with status ${res.status}`);
+    throw new ApiError(data?.error || `Request failed with status ${res.status}`, res.status);
   }
   return data as T;
 }

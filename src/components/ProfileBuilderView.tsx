@@ -857,7 +857,7 @@ export const ProfileBuilderView: React.FC<ProfileBuilderViewProps> = ({
           aria-label={t.profiles.createNewTitle}
         >
           <div className="w-full h-dvh md:h-auto md:max-w-lg md:max-h-[88dvh] bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl flex flex-col">
-            <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+            <div className="px-5 pt-safe-modal pb-3 md:pt-4 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
               <h2 className="text-base sm:text-lg font-bold text-slate-900">
                 {t.profiles.createNewTitle}
               </h2>

@@ -407,11 +407,14 @@ export function getUserByEmailInDb(email: string): StoredUser | null {
   };
 }
 
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_RENEW_THRESHOLD_MS = 15 * 24 * 60 * 60 * 1000;
+
 export function createSessionForUser(userId: string): string {
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashSessionToken(rawToken);
   const now = new Date();
-  const expires = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const expires = new Date(now.getTime() + SESSION_TTL_MS);
 
   db.prepare(
     `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
@@ -436,9 +439,15 @@ export function getUserBySessionToken(rawToken: string): StoredUser | null {
     | undefined;
 
   if (!row) return null;
-  if (new Date(row.expires_at).getTime() <= Date.now()) {
+  const expiresAtMs = new Date(row.expires_at).getTime();
+  if (expiresAtMs <= Date.now()) {
     db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(tokenHash);
     return null;
+  }
+
+  if (expiresAtMs - Date.now() < SESSION_RENEW_THRESHOLD_MS) {
+    const nextExpiry = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+    db.prepare(`UPDATE sessions SET expires_at = ? WHERE token_hash = ?`).run(nextExpiry, tokenHash);
   }
 
   return {

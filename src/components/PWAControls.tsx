@@ -55,7 +55,7 @@ export const PWAInstallButton: React.FC<{ variant?: 'compact' | 'card' }> = ({
             aria-labelledby="ios-install-title"
           >
             <div className="w-full h-dvh md:h-auto md:max-w-sm bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-xl flex flex-col">
-              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
+              <div className="px-5 pt-safe-modal pb-4 md:py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
                 <h3 id="ios-install-title" className="text-lg font-semibold text-slate-900">
                   {t.pwa.iosTitle}
                 </h3>

@@ -45,7 +45,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   };
 
   return (
-    <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-slate-50 flex flex-col px-4 py-6 sm:px-6">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-slate-50 flex flex-col px-4 pt-[calc(1.5rem+env(safe-area-inset-top,0px))] pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:px-6">
       {/* Top Language Toggle */}
       <div className="mx-auto w-full max-w-md flex justify-end mb-4">
         <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 max-w-full">
