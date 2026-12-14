@@ -421,6 +421,17 @@ function AppShell() {
     });
   };
 
+  const handleCreatePivotedIdea = async (newIdea: IdeaRecord) => {
+    const saved = await createIdeaInDb(newIdea);
+    setIdeas((prev) => [saved, ...prev]);
+    setActiveIdeaId(saved.id);
+    setIdeaSection('mindmap');
+    setTopView('idea');
+    setActiveIdeaInDb(saved.id).catch((err) => {
+      console.error('Active idea sync failed:', err);
+    });
+  };
+
   const handleCreateIdea = async (payload: {
     title: string;
     summary: string;
@@ -736,6 +747,7 @@ function AppShell() {
                 onSelectSection={setIdeaSection}
                 onBackHome={() => setTopView('home')}
                 onUpdateIdea={handleUpdateIdea}
+                onCreatePivotedIdea={handleCreatePivotedIdea}
                 onNewIdea={() => setIsNewModalOpen(true)}
                 onOpenProfileBuilder={() => setTopView('profiles')}
               />

@@ -25,32 +25,34 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: '/icon.svg',
-              sizes: 'any',
-              type: 'image/svg+xml',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-192x192.png',
+              src: '/pwa-192x192.png?v=2',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/pwa-512x512.png?v=2',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png?v=2',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
             },
+            {
+              src: '/icon.svg?v=2',
+              sizes: 'any',
+              type: 'image/svg+xml',
+              purpose: 'any',
+            },
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          ignoreURLParametersMatching: [/^v$/],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

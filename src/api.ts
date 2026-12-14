@@ -278,6 +278,52 @@ export async function expandMindMapNode(params: {
   });
 }
 
+export async function generateCategoryOptions(params: {
+  idea: Pick<IdeaRecord, 'title' | 'summary' | 'targetMarket'>;
+  founderProfile: FounderProfile;
+  selectedNode: MindMapNode;
+  allNodes: MindMapNode[];
+  category: Exclude<NodeCategory, 'core'>;
+  language?: AppLanguage;
+}): Promise<{
+  strategicInsight: string;
+  options: { label: string; details: string; category: Exclude<NodeCategory, 'core'> }[];
+}> {
+  return requestJson('/api/ai/category-options', {
+    method: 'POST',
+    body: JSON.stringify({ ...params, language: params.language ?? loadCachedLanguage() }),
+  });
+}
+
+export async function applyPivotToIdea(params: {
+  idea: Pick<IdeaRecord, 'title' | 'summary' | 'targetMarket'>;
+  founderProfile: FounderProfile;
+  nodes: MindMapNode[];
+  requiredSkills: RequiredSkillItem[];
+  questions: ValidationQuestion[];
+  validationReport: ValidationReport | null;
+  pivotDirection: string;
+  language?: AppLanguage;
+}): Promise<{
+  title: string;
+  summary: string;
+  targetMarket: string;
+  pivotRationale: string;
+  nodes: { label: string; details: string; category: Exclude<NodeCategory, 'core'> }[];
+  requiredSkills: GeneratedSkillRaw[];
+  questions: {
+    question: string;
+    rationale: string;
+    category: QuestionCategory;
+    suggestedOptions: string[];
+  }[];
+}> {
+  return requestJson('/api/ai/apply-pivot', {
+    method: 'POST',
+    body: JSON.stringify({ ...params, language: params.language ?? loadCachedLanguage() }),
+  });
+}
+
 export async function generateValidationQuestions(params: {
   idea: Pick<IdeaRecord, 'title' | 'summary' | 'targetMarket'>;
   founderProfile: FounderProfile;

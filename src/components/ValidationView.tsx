@@ -8,21 +8,25 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
+  GitBranch,
   HelpCircle,
   Loader2,
   MessageSquarePlus,
+  Plus,
+  RefreshCw,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
   X,
   XCircle,
 } from 'lucide-react';
-import { compileValidationReport, generateValidationQuestions } from '../api';
+import { applyPivotToIdea, compileValidationReport, generateValidationQuestions } from '../api';
 import { useI18n } from '../i18n';
-import { createId } from '../storage';
+import { createId, createNewIdeaRecord, layoutChildNodes } from '../storage';
 import type {
   FounderProfile,
   IdeaRecord,
+  RequiredSkillItem,
   UserPreference,
   VerdictType,
 } from '../types';
@@ -58,6 +62,8 @@ interface ValidationViewProps {
   idea: IdeaRecord | null;
   founderProfile: FounderProfile;
   onUpdateIdea: (updated: IdeaRecord) => void;
+  onCreatePivotedIdea?: (newIdea: IdeaRecord) => Promise<void>;
+  onPivotAppliedNavigate?: () => void;
   onNewIdea: () => void;
   onBackHome: () => void;
   onProceedToCanvas: () => void;
@@ -67,6 +73,8 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
   idea,
   founderProfile,
   onUpdateIdea,
+  onCreatePivotedIdea,
+  onPivotAppliedNavigate,
   onNewIdea,
   onBackHome,
   onProceedToCanvas,
@@ -86,6 +94,13 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
   // Mobile full-screen Answer Question modal state (separates list from editing on mobile)
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
   const [modalAnswerDraft, setModalAnswerDraft] = useState('');
+
+  // Pivot execution modal & Lean Canvas confirmation prompt state
+  const [showPivotModal, setShowPivotModal] = useState(false);
+  const [pivotDirection, setPivotDirection] = useState('');
+  const [pivotLoadingMode, setPivotLoadingMode] = useState<'new' | 'update' | null>(null);
+  const [pivotError, setPivotError] = useState<string | null>(null);
+  const [showCanvasPromptModal, setShowCanvasPromptModal] = useState(false);
 
   useEffect(() => {
     if (!idea) return;
@@ -227,6 +242,14 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
     }
   };
 
+  const openPivotModal = () => {
+    setPivotError(null);
+    if (!pivotDirection.trim() && report?.pivotRecommendations?.length) {
+      setPivotDirection(report.pivotRecommendations[0]);
+    }
+    setShowPivotModal(true);
+  };
+
   const handleSetPreference = (pref: UserPreference) => {
     onUpdateIdea({
       ...idea,
@@ -234,6 +257,126 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
       updatedAt: new Date().toISOString(),
     });
     notify(t.toast.preferenceUpdated);
+    if (pref === 'pivot') {
+      openPivotModal();
+    }
+  };
+
+  const handleRequestProceedToCanvas = () => {
+    const isPivotOrWeak = Boolean(
+      (report && (report.verdict === 'NEEDS_PIVOT' || report.verdict === 'DOES_NOT_WORK')) ||
+        idea.userPreference === 'pivot' ||
+        idea.userPreference === 'not_viable'
+    );
+    if (isPivotOrWeak && !idea.leanCanvas) {
+      setShowCanvasPromptModal(true);
+      return;
+    }
+    onProceedToCanvas();
+  };
+
+  const handleExecutePivot = async (mode: 'new' | 'update') => {
+    const direction = pivotDirection.trim();
+    if (!direction) return;
+    setPivotError(null);
+    setPivotLoadingMode(mode);
+    try {
+      const res = await applyPivotToIdea({
+        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
+        founderProfile,
+        nodes: idea.mindMap.nodes,
+        requiredSkills,
+        questions,
+        validationReport: report,
+        pivotDirection: direction,
+        language: lang,
+      });
+
+      const baseRecord = createNewIdeaRecord({
+        title: res.title || `${idea.title} (Pivot)`,
+        summary: res.summary || idea.summary,
+        targetMarket: res.targetMarket || idea.targetMarket,
+        profileContext: idea.profileContext ?? null,
+      });
+
+      const rootNode = baseRecord.mindMap.nodes[0];
+      const { addedNodes, addedEdges } = layoutChildNodes(
+        rootNode,
+        baseRecord.mindMap.nodes,
+        (res.nodes || []).map((n) => ({ ...n, aiGenerated: true }))
+      );
+
+      const newRequiredSkills: RequiredSkillItem[] = (res.requiredSkills || []).map((s) => ({
+        id: createId('req'),
+        skill: s.skill,
+        category: s.category,
+        importance: s.importance,
+        whyNeeded: s.whyNeeded,
+        matchedWithProfile: s.matchedWithProfile,
+        userCompleted: Boolean(s.matchedWithProfile),
+      }));
+
+      const newQuestions = (res.questions || []).map((q) => ({
+        id: createId('q'),
+        question: q.question,
+        rationale: q.rationale,
+        category: q.category,
+        suggestedOptions: q.suggestedOptions || [],
+        answer: '',
+      }));
+
+      const pivotNote = res.pivotRationale
+        ? `${res.pivotRationale}${report ? ` (Prior score: ${report.overallScore}/100)` : ''}`
+        : direction;
+
+      if (mode === 'new' && onCreatePivotedIdea) {
+        const newPivotedIdea: IdeaRecord = {
+          ...baseRecord,
+          userNotes: pivotNote,
+          requiredSkills: newRequiredSkills,
+          mindMap: {
+            nodes: [...baseRecord.mindMap.nodes, ...addedNodes],
+            edges: [...baseRecord.mindMap.edges, ...addedEdges],
+          },
+          qaSession: {
+            questions: newQuestions,
+          },
+        };
+        await onCreatePivotedIdea(newPivotedIdea);
+        setShowPivotModal(false);
+        notify(t.toast.pivotIdeaCreated);
+      } else {
+        const updatedIdea: IdeaRecord = {
+          ...idea,
+          title: baseRecord.title,
+          summary: baseRecord.summary,
+          targetMarket: baseRecord.targetMarket,
+          updatedAt: new Date().toISOString(),
+          userPreference: 'unmarked',
+          userNotes: idea.userNotes.trim() ? `${pivotNote}\n\n---\n${idea.userNotes}` : pivotNote,
+          requiredSkills: newRequiredSkills,
+          mindMap: {
+            nodes: [...baseRecord.mindMap.nodes, ...addedNodes],
+            edges: [...baseRecord.mindMap.edges, ...addedEdges],
+          },
+          qaSession: {
+            questions: newQuestions,
+          },
+          validationReport: null,
+          leanCanvas: null,
+        };
+        onUpdateIdea(updatedIdea);
+        setShowPivotModal(false);
+        notify(t.toast.pivotIdeaUpdated);
+        onPivotAppliedNavigate?.();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to apply pivot.';
+      setPivotError(msg);
+      notify(msg, 'error');
+    } finally {
+      setPivotLoadingMode(null);
+    }
   };
 
   return (
@@ -820,7 +963,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               </div>
 
               {/* Pivot Recommendations & Next Workspace CTA */}
-              <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+              <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                 <div className="space-y-2 flex-1">
                   <div className="flex items-center gap-1.5">
                     <h3 className="text-base font-semibold text-slate-900">
@@ -840,14 +983,33 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                   </ul>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={onProceedToCanvas}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 py-3 text-sm font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
-                >
-                  <span>{t.validation.buildLeanCanvas}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={openPivotModal}
+                    className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap shrink-0 min-h-[44px] ${
+                      report.verdict !== 'WORKS' || idea.userPreference === 'pivot'
+                        ? 'bg-amber-600 text-white hover:bg-amber-700'
+                        : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    <GitBranch className="w-4 h-4 shrink-0" />
+                    <span>{t.validation.pivotWorkflowBtn}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRequestProceedToCanvas}
+                    className={`inline-flex items-center justify-center gap-2 rounded-lg px-5 py-3 text-sm font-medium transition-colors whitespace-nowrap shrink-0 min-h-[44px] ${
+                      report.verdict === 'WORKS' && idea.userPreference !== 'pivot' && idea.userPreference !== 'not_viable'
+                        ? 'bg-slate-900 text-white hover:bg-slate-800'
+                        : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{t.validation.buildLeanCanvas}</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
               </section>
             </>
           )}
@@ -942,6 +1104,211 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               >
                 <Check className="w-4 h-4 shrink-0" />
                 <span>{t.validation.saveAnswer}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pivot Execution Modal (Create New Idea vs Update Existing Idea comprehensively) */}
+      {showPivotModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-stretch md:items-center justify-center bg-slate-950/50 backdrop-blur-xs md:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.validation.pivotModalTitle}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !pivotLoadingMode) setShowPivotModal(false);
+          }}
+        >
+          <div className="w-full h-dvh md:h-auto md:max-w-2xl md:max-h-[90dvh] bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl flex flex-col">
+            <div className="px-5 pt-safe-modal pb-3 md:pt-5 border-b border-slate-100 flex items-start justify-between gap-3 shrink-0">
+              <div>
+                <h2 className="text-base sm:text-lg font-bold text-slate-900">
+                  {t.validation.pivotModalTitle}
+                </h2>
+                <p className="mt-0.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {t.validation.pivotModalDesc}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={!!pivotLoadingMode}
+                onClick={() => setShowPivotModal(false)}
+                className="p-2 -mr-2 text-slate-400 hover:text-slate-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0 disabled:opacity-40"
+                aria-label={t.common.cancel}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-4">
+              {pivotError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-red-800">
+                  {pivotError}
+                </div>
+              )}
+
+              {report && report.pivotRecommendations.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-slate-700">
+                    {t.validation.pivotSelectLabel}
+                  </p>
+                  <div className="space-y-2">
+                    {report.pivotRecommendations.map((rec, idx) => {
+                      const active = pivotDirection.trim() === rec.trim();
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          disabled={!!pivotLoadingMode}
+                          onClick={() => setPivotDirection(rec)}
+                          className={`w-full text-left rounded-xl border p-3 text-xs sm:text-sm transition-colors flex items-start gap-2.5 ${
+                            active
+                              ? 'border-amber-500 bg-amber-50/70 text-slate-900 font-medium'
+                              : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
+                          }`}
+                        >
+                          <span className="font-mono text-xs text-amber-700 font-semibold mt-0.5 shrink-0">
+                            0{idx + 1}
+                          </span>
+                          <span className="leading-relaxed">{rec}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="pivot-direction-input"
+                  className="block text-xs font-semibold text-slate-700 mb-1.5"
+                >
+                  {t.validation.pivotCustomLabel}
+                </label>
+                <textarea
+                  id="pivot-direction-input"
+                  rows={3}
+                  disabled={!!pivotLoadingMode}
+                  value={pivotDirection}
+                  onChange={(e) => setPivotDirection(e.target.value)}
+                  placeholder={t.validation.pivotCustomPlaceholder}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none leading-relaxed"
+                />
+              </div>
+
+              {pivotLoadingMode && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 flex items-center gap-2.5 text-xs sm:text-sm text-blue-900">
+                  <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+                  <span>{t.validation.pivotApplying}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                {onCreatePivotedIdea && (
+                  <button
+                    type="button"
+                    disabled={!!pivotLoadingMode || !pivotDirection.trim()}
+                    onClick={() => handleExecutePivot('new')}
+                    className="rounded-xl border border-blue-200 bg-blue-50/60 hover:bg-blue-100/70 p-4 text-left transition-colors disabled:opacity-50 space-y-1.5"
+                  >
+                    <div className="flex items-center gap-2 text-sm font-bold text-blue-950">
+                      {pivotLoadingMode === 'new' ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+                      ) : (
+                        <Plus className="w-4 h-4 text-blue-600 shrink-0" />
+                      )}
+                      <span>{t.validation.pivotCreateNewTitle}</span>
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      {t.validation.pivotCreateNewDesc}
+                    </p>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={!!pivotLoadingMode || !pivotDirection.trim()}
+                  onClick={() => handleExecutePivot('update')}
+                  className="rounded-xl border border-amber-200 bg-amber-50/60 hover:bg-amber-100/70 p-4 text-left transition-colors disabled:opacity-50 space-y-1.5"
+                >
+                  <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+                    {pivotLoadingMode === 'update' ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-amber-600 shrink-0" />
+                    ) : (
+                      <RefreshCw className="w-4 h-4 text-amber-600 shrink-0" />
+                    )}
+                    <span>{t.validation.pivotUpdateExistingTitle}</span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {t.validation.pivotUpdateExistingDesc}
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            <div className="px-5 pt-3 pb-safe-footer border-t border-slate-100 bg-white flex items-center justify-end shrink-0">
+              <button
+                type="button"
+                disabled={!!pivotLoadingMode}
+                onClick={() => setShowPivotModal(false)}
+                className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[44px] disabled:opacity-50"
+              >
+                {t.common.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Prompt when User Requests Lean Canvas Despite Weak / Pivot Result */}
+      {showCanvasPromptModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.validation.canvasPromptTitle}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowCanvasPromptModal(false);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="rounded-xl bg-amber-100 p-2.5 text-amber-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-base font-bold text-slate-900">
+                  {t.validation.canvasPromptTitle}
+                </h2>
+                <p className="mt-1.5 text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {t.validation.canvasPromptDesc}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCanvasPromptModal(false);
+                  openPivotModal();
+                }}
+                className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[44px]"
+              >
+                {t.validation.canvasPromptPivotFirst}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowCanvasPromptModal(false);
+                  onProceedToCanvas();
+                }}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber-700 min-h-[44px]"
+              >
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>{t.validation.canvasPromptConfirm}</span>
               </button>
             </div>
           </div>

@@ -30,6 +30,7 @@ interface IdeaDetailShellProps {
   onSelectSection: (section: IdeaDetailTab) => void;
   onBackHome: () => void;
   onUpdateIdea: (updated: IdeaRecord) => void;
+  onCreatePivotedIdea: (newIdea: IdeaRecord) => Promise<void>;
   onNewIdea: () => void;
   onOpenProfileBuilder: () => void;
 }
@@ -42,11 +43,14 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
   onSelectSection,
   onBackHome,
   onUpdateIdea,
+  onCreatePivotedIdea,
   onNewIdea,
   onOpenProfileBuilder,
 }) => {
   const { lang, t } = useI18n();
   const [profileSheetOpen, setProfileSheetOpen] = useState(false);
+  const [confirmedWeakCanvasKey, setConfirmedWeakCanvasKey] = useState<string | null>(null);
+  const currentWeakCanvasKey = `${idea.id}:${idea.validationReport?.generatedAt ?? 'none'}:${idea.userPreference ?? 'none'}`;
 
   const { founderProfile, contextLabel, matchedProfiles } = useMemo(
     () =>
@@ -261,9 +265,14 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
               idea={idea}
               founderProfile={founderProfile}
               onUpdateIdea={onUpdateIdea}
+              onCreatePivotedIdea={onCreatePivotedIdea}
+              onPivotAppliedNavigate={() => onSelectSection('mindmap')}
               onNewIdea={onNewIdea}
               onBackHome={onBackHome}
-              onProceedToCanvas={() => onSelectSection('canvas')}
+              onProceedToCanvas={() => {
+                setConfirmedWeakCanvasKey(currentWeakCanvasKey);
+                onSelectSection('canvas');
+              }}
             />
           )}
 
@@ -274,6 +283,8 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
               onUpdateIdea={onUpdateIdea}
               onNewIdea={onNewIdea}
               onBackHome={onBackHome}
+              onGoToValidation={() => onSelectSection('validation')}
+              skipWeakPrompt={confirmedWeakCanvasKey === currentWeakCanvasKey}
             />
           )}
 

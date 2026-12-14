@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -7,6 +7,8 @@ import {
   CheckSquare,
   Compass,
   DollarSign,
+  Edit3,
+  Filter,
   GitBranch,
   Layers,
   List,
@@ -15,13 +17,14 @@ import {
   Plus,
   Send,
   Sparkles,
+  Square,
   Trash2,
   Wrench,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { bootstrapMindMap, expandMindMapNode } from '../api';
+import { bootstrapMindMap, expandMindMapNode, generateCategoryOptions } from '../api';
 import { useI18n } from '../i18n';
 import { createId, layoutChildNodes } from '../storage';
 import type { FounderProfile, IdeaRecord, MindMapNode, NodeCategory, RequiredSkillItem } from '../types';
@@ -78,6 +81,24 @@ const CATEGORY_META: Record<
   },
 };
 
+const BRANCH_CATEGORIES: Exclude<NodeCategory, 'core'>[] = [
+  'skill_leverage',
+  'strategy',
+  'channel',
+  'monetization',
+  'pivot',
+  'risk',
+];
+
+const ALL_CATEGORIES: NodeCategory[] = ['core', ...BRANCH_CATEGORIES];
+
+interface CategoryOptionCandidate {
+  id: string;
+  label: string;
+  details: string;
+  category: Exclude<NodeCategory, 'core'>;
+}
+
 interface MindMapWorkspaceProps {
   idea: IdeaRecord | null;
   founderProfile: FounderProfile;
@@ -111,7 +132,19 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
   const [showSkillsDrawer, setShowSkillsDrawer] = useState(false);
   const [mobileView, setMobileView] = useState<'canvas' | 'list'>(initialMobileView);
 
-  // Explicit Save draft state for Node Inspector (prevents auto-saving on keystrokes)
+  // Category filter state
+  const [categoryFilter, setCategoryFilter] = useState<'all' | NodeCategory>('all');
+
+  // Separated Inspector state: 'node' (Preview by default, Edit on button click) vs 'ai' (Prompt AI & Quick Actions)
+  const [inspectorTab, setInspectorTab] = useState<'node' | 'ai'>('node');
+  const [isEditingNode, setIsEditingNode] = useState(false);
+
+  // Category Option Picker state inside Prompt AI
+  const [activeOptionCategory, setActiveOptionCategory] = useState<Exclude<NodeCategory, 'core'> | null>(null);
+  const [categoryOptions, setCategoryOptions] = useState<CategoryOptionCandidate[]>([]);
+  const [selectedOptionIds, setSelectedOptionIds] = useState<Set<string>>(new Set());
+
+  // Explicit Save draft state for Node Edit mode
   const [draftLabel, setDraftLabel] = useState('');
   const [draftCategory, setDraftCategory] = useState<NodeCategory>('strategy');
   const [draftDetails, setDraftDetails] = useState('');
@@ -153,22 +186,67 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
     }
   }, [idea, selectedNodeId]);
 
+  const visibleNodes = useMemo(() => {
+    if (!idea) return [];
+    if (categoryFilter === 'all') return idea.mindMap.nodes;
+    return idea.mindMap.nodes.filter((n) => n.category === categoryFilter);
+  }, [idea, categoryFilter]);
+
+  const visibleNodeIdSet = useMemo(
+    () => new Set(visibleNodes.map((n) => n.id)),
+    [visibleNodes]
+  );
+
+  const visibleEdges = useMemo(() => {
+    if (!idea) return [];
+    return idea.mindMap.edges.filter(
+      (edge) => visibleNodeIdSet.has(edge.sourceId) && visibleNodeIdSet.has(edge.targetId)
+    );
+  }, [idea, visibleNodeIdSet]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<NodeCategory, number> = {
+      core: 0,
+      skill_leverage: 0,
+      strategy: 0,
+      channel: 0,
+      monetization: 0,
+      pivot: 0,
+      risk: 0,
+    };
+    if (!idea) return counts;
+    for (const node of idea.mindMap.nodes) {
+      counts[node.category] = (counts[node.category] || 0) + 1;
+    }
+    return counts;
+  }, [idea]);
+
   const selectedNode = useMemo(() => {
     if (!idea || !selectedNodeId) return null;
     return idea.mindMap.nodes.find((n) => n.id === selectedNodeId) ?? null;
   }, [idea, selectedNodeId]);
 
-  // Sync draft node fields when switching selected node
+  const selectedParentNode = useMemo(() => {
+    if (!idea || !selectedNode?.parentId) return null;
+    return idea.mindMap.nodes.find((n) => n.id === selectedNode.parentId) ?? null;
+  }, [idea, selectedNode]);
+
+  // Reset to Preview mode whenever switching selected node
   useEffect(() => {
     if (!selectedNode) {
       setDraftLabel('');
       setDraftCategory('strategy');
       setDraftDetails('');
+      setIsEditingNode(false);
       return;
     }
     setDraftLabel(selectedNode.label);
     setDraftCategory(selectedNode.category);
     setDraftDetails(selectedNode.details);
+    setIsEditingNode(false);
+    setCategoryOptions([]);
+    setSelectedOptionIds(new Set());
+    setActiveOptionCategory(null);
   }, [selectedNode?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isNodeDirty = Boolean(
@@ -178,31 +256,70 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
         draftDetails !== selectedNode.details)
   );
 
-  const fitToView = () => {
-    if (!idea || !containerRef.current || idea.mindMap.nodes.length === 0) return;
-    const rect = containerRef.current.getBoundingClientRect();
-    const xs = idea.mindMap.nodes.map((n) => n.x);
-    const ys = idea.mindMap.nodes.map((n) => n.y);
-    const minX = Math.min(...xs) - 140;
-    const maxX = Math.max(...xs) + 140;
-    const minY = Math.min(...ys) - 90;
-    const maxY = Math.max(...ys) + 90;
+  const fitNodesToView = useCallback(
+    (nodesToFit: MindMapNode[]) => {
+      if (!containerRef.current || nodesToFit.length === 0) return;
+      const rect = containerRef.current.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 20) return;
 
-    const mapW = Math.max(300, maxX - minX);
-    const mapH = Math.max(240, maxY - minY);
-    const nextZoom = Math.max(
-      0.45,
-      Math.min(1.15, Math.min(rect.width / mapW, rect.height / mapH) * 0.88)
-    );
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
+      const xs = nodesToFit.map((n) => n.x);
+      const ys = nodesToFit.map((n) => n.y);
+      const minX = Math.min(...xs) - 140;
+      const maxX = Math.max(...xs) + 140;
+      const minY = Math.min(...ys) - 90;
+      const maxY = Math.max(...ys) + 90;
 
-    setZoom(nextZoom);
-    setPan({
-      x: rect.width / 2 - centerX * nextZoom,
-      y: rect.height / 2 - centerY * nextZoom,
-    });
-  };
+      const mapW = Math.max(300, maxX - minX);
+      const mapH = Math.max(240, maxY - minY);
+      const nextZoom = Math.max(
+        0.4,
+        Math.min(1.25, Math.min(rect.width / mapW, rect.height / mapH) * 0.88)
+      );
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+
+      setZoom(Number(nextZoom.toFixed(2)));
+      setPan({
+        x: Math.round(rect.width / 2 - centerX * nextZoom),
+        y: Math.round(rect.height / 2 - centerY * nextZoom),
+      });
+    },
+    []
+  );
+
+  const fitToView = useCallback(() => {
+    if (!idea) return;
+    const targets = visibleNodes.length > 0 ? visibleNodes : idea.mindMap.nodes;
+    fitNodesToView(targets);
+  }, [idea, visibleNodes, fitNodesToView]);
+
+  const applyZoom = useCallback(
+    (nextZoomRaw: number) => {
+      const nextZoom = Math.max(0.4, Math.min(1.6, Number(nextZoomRaw.toFixed(2))));
+      const el = containerRef.current;
+      if (!el) {
+        setZoom(nextZoom);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 20) {
+        setZoom(nextZoom);
+        return;
+      }
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+      setPan((prevPan) => {
+        const worldX = (cx - prevPan.x) / zoom;
+        const worldY = (cy - prevPan.y) / zoom;
+        return {
+          x: Math.round(cx - worldX * nextZoom),
+          y: Math.round(cy - worldY * nextZoom),
+        };
+      });
+      setZoom(nextZoom);
+    },
+    [zoom]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -211,6 +328,27 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idea?.id]);
+
+  // Refit when switching back to canvas on mobile or changing category filter
+  useEffect(() => {
+    if (mobileView !== 'canvas') return;
+    const timer = window.setTimeout(() => {
+      fitToView();
+    }, 50);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mobileView, categoryFilter]);
+
+  // Keep selection visible when filtering categories
+  const handleSelectCategoryFilter = (cat: 'all' | NodeCategory) => {
+    setCategoryFilter(cat);
+    if (!idea) return;
+    const filtered =
+      cat === 'all' ? idea.mindMap.nodes : idea.mindMap.nodes.filter((n) => n.category === cat);
+    if (filtered.length > 0 && !filtered.some((n) => n.id === selectedNodeId)) {
+      setSelectedNodeId(filtered[0].id);
+    }
+  };
 
   if (!idea) {
     return (
@@ -235,7 +373,14 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
   }
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('[data-mindmap-node="true"]')) return;
+    const target = e.target as HTMLElement;
+    if (
+      target.closest(
+        '[data-mindmap-node="true"], [data-canvas-control="true"], button, a, input, select, textarea'
+      )
+    ) {
+      return;
+    }
     dragRef.current = {
       type: 'pan',
       startX: e.clientX,
@@ -244,7 +389,11 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
       origY: pan.y,
       moved: false,
     };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture failures
+    }
   };
 
   const handleNodePointerDown = (e: React.PointerEvent<HTMLDivElement>, node: MindMapNode) => {
@@ -258,7 +407,11 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
       origY: node.y,
       moved: false,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore pointer capture failures
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -286,6 +439,8 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
     if (drag.type === 'node' && drag.nodeId) {
       if (!drag.moved) {
         setSelectedNodeId(drag.nodeId);
+        setInspectorTab('node');
+        setIsEditingNode(false);
         setShowInspectorMobile(true);
       } else if (draggingPos && draggingPos.nodeId === drag.nodeId) {
         onUpdateIdea({
@@ -350,6 +505,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
           edges: [...idea.mindMap.edges, ...addedEdges],
         },
       });
+      setCategoryFilter('all');
       setLastInsight(t.mindMap.bootstrapInsight);
       notify(t.toast.autoMapDone);
       window.setTimeout(fitToView, 80);
@@ -403,6 +559,9 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
         },
       });
 
+      if (categoryFilter !== 'all') {
+        setCategoryFilter('all');
+      }
       setLastInsight(res.strategicInsight);
       if (action === 'custom') setCustomPrompt('');
       notify(t.toast.nodeExpanded);
@@ -415,13 +574,97 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
     }
   };
 
+  const handleGenerateCategoryOptions = async (cat: Exclude<NodeCategory, 'core'>) => {
+    if (!selectedNode) return;
+    setAiError(null);
+    setActiveOptionCategory(cat);
+    setAiLoading(`cat:${cat}`);
+    try {
+      const res = await generateCategoryOptions({
+        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
+        founderProfile,
+        selectedNode,
+        allNodes: idea.mindMap.nodes,
+        category: cat,
+        language: lang,
+      });
+
+      const candidates: CategoryOptionCandidate[] = (res.options || []).map((opt, idx) => ({
+        id: `opt_${Date.now()}_${idx}`,
+        label: opt.label,
+        details: opt.details,
+        category: cat,
+      }));
+      setCategoryOptions(candidates);
+      setSelectedOptionIds(new Set(candidates.slice(0, 1).map((c) => c.id)));
+      if (res.strategicInsight) {
+        setLastInsight(res.strategicInsight);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to generate category options.';
+      setAiError(msg);
+      notify(msg, 'error');
+    } finally {
+      setAiLoading(null);
+    }
+  };
+
+  const toggleOptionSelected = (optId: string) => {
+    setSelectedOptionIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(optId)) {
+        next.delete(optId);
+      } else {
+        next.add(optId);
+      }
+      return next;
+    });
+  };
+
+  const handleAddSelectedCategoryOptions = () => {
+    if (!selectedNode || selectedOptionIds.size === 0) return;
+    const chosen = categoryOptions.filter((opt) => selectedOptionIds.has(opt.id));
+    if (chosen.length === 0) return;
+
+    const { addedNodes, addedEdges } = layoutChildNodes(
+      selectedNode,
+      idea.mindMap.nodes,
+      chosen.map((opt) => ({
+        label: opt.label,
+        details: opt.details,
+        category: opt.category,
+        aiGenerated: true,
+      }))
+    );
+
+    onUpdateIdea({
+      ...idea,
+      updatedAt: new Date().toISOString(),
+      mindMap: {
+        nodes: [...idea.mindMap.nodes, ...addedNodes],
+        edges: [...idea.mindMap.edges, ...addedEdges],
+      },
+    });
+
+    if (categoryFilter !== 'all' && activeOptionCategory && categoryFilter !== activeOptionCategory) {
+      setCategoryFilter('all');
+    }
+
+    setCategoryOptions([]);
+    setSelectedOptionIds(new Set());
+    setActiveOptionCategory(null);
+    notify(t.toast.categoryOptionsAdded);
+  };
+
   const handleAddManualChild = () => {
     if (!selectedNode) return;
+    const defaultChildCategory: Exclude<NodeCategory, 'core'> =
+      selectedNode.category === 'core' ? 'strategy' : selectedNode.category;
     const { addedNodes, addedEdges } = layoutChildNodes(selectedNode, idea.mindMap.nodes, [
       {
         label: t.mindMap.newNoteLabel,
         details: t.mindMap.newNoteDetails,
-        category: 'strategy',
+        category: defaultChildCategory,
         aiGenerated: false,
       },
     ]);
@@ -433,8 +676,13 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
         edges: [...idea.mindMap.edges, ...addedEdges],
       },
     });
+    if (categoryFilter !== 'all' && categoryFilter !== defaultChildCategory) {
+      setCategoryFilter('all');
+    }
     if (addedNodes[0]) {
       setSelectedNodeId(addedNodes[0].id);
+      setInspectorTab('node');
+      window.setTimeout(() => setIsEditingNode(true), 0);
     }
     notify(t.toast.childAdded);
   };
@@ -460,7 +708,17 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
       },
     });
     setDraftLabel(cleanLabel);
+    setIsEditingNode(false);
     notify(t.toast.nodeSaved);
+  };
+
+  const handleCancelEdit = () => {
+    if (selectedNode) {
+      setDraftLabel(selectedNode.label);
+      setDraftCategory(selectedNode.category);
+      setDraftDetails(selectedNode.details);
+    }
+    setIsEditingNode(false);
   };
 
   const handleConfirmDeleteBranch = () => {
@@ -510,207 +768,433 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
 
   const inspectorBody = selectedNode ? (
     <div className="flex flex-col h-full">
+      {/* Header */}
       <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200 shrink-0">
-        <div>
+        <div className="min-w-0">
           <span className={`text-xs font-medium ${CATEGORY_META[selectedNode.category].text}`}>
             {t.mindMap.categories[selectedNode.category]}
           </span>
-          <h3 className="text-base font-semibold text-slate-900 leading-snug">
-            {t.mindMap.inspectorTitle}
+          <h3 className="text-base font-semibold text-slate-900 leading-snug truncate">
+            {selectedNode.label}
           </h3>
         </div>
         <button
           type="button"
           onClick={() => setShowInspectorMobile(false)}
-          className="lg:hidden p-2 -mr-2 text-slate-500 hover:text-slate-900 min-h-[44px] min-w-[44px] flex items-center justify-center"
+          className="lg:hidden p-2 -mr-2 text-slate-500 hover:text-slate-900 min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
           aria-label={t.newIdea.closeModal}
         >
           <X className="w-5 h-5" />
         </button>
       </div>
 
+      {/* Separated Mode Switcher: Node Preview/Edit vs Prompt AI Quick Actions */}
+      <div className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 shrink-0">
+        <button
+          type="button"
+          onClick={() => setInspectorTab('node')}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors min-h-[38px] ${
+            inspectorTab === 'node'
+              ? 'bg-white text-slate-900 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 shrink-0" />
+          <span>{t.mindMap.nodeTab}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setInspectorTab('ai')}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold transition-colors min-h-[38px] ${
+            inspectorTab === 'ai'
+              ? 'bg-white text-blue-700 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+          <span>{t.mindMap.promptAiTab}</span>
+        </button>
+      </div>
+
+      {/* Body */}
       <div className="mt-4 space-y-4 overflow-y-auto overscroll-contain flex-1 pr-0.5">
-        {aiError && (
-          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-            {aiError}
-          </div>
-        )}
+        {inspectorTab === 'node' ? (
+          isEditingNode ? (
+            /* EDIT MODE */
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1">
+                  <label htmlFor="node-label" className="block text-xs font-semibold text-slate-700">
+                    {t.mindMap.nodeTitle}
+                  </label>
+                  <InfoButton info={t.info.items.mindMapNodeFields} tone="subtle" />
+                </span>
+                {isNodeDirty && (
+                  <span className="text-[11px] font-semibold text-amber-700">
+                    {t.common.unsavedChanges}
+                  </span>
+                )}
+              </div>
 
-        {lastInsight && (
-          <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-950 leading-relaxed">
-            <span className="font-semibold text-blue-800">{t.mindMap.founderFitInsight}: </span>
-            {lastInsight}
-          </div>
-        )}
-
-        {/* Custom AI Prompt */}
-        <div>
-          <label htmlFor="node-ai-prompt" className="block text-xs font-semibold text-slate-700 mb-1.5">
-            {t.mindMap.aiPromptLabel} &ldquo;{draftLabel || selectedNode.label}&rdquo;
-          </label>
-          <div className="flex gap-2">
-            <input
-              id="node-ai-prompt"
-              type="text"
-              value={customPrompt}
-              onChange={(e) => setCustomPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleExpandAction('custom');
-                }
-              }}
-              placeholder={t.mindMap.aiPromptPlaceholder}
-              className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none min-h-[42px]"
-            />
-            <button
-              type="button"
-              disabled={!!aiLoading || !customPrompt.trim()}
-              onClick={() => handleExpandAction('custom')}
-              className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-3.5 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors min-h-[42px] min-w-[44px]"
-              aria-label={t.mindMap.aiPromptLabel}
-            >
-              {aiLoading === 'custom' ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Send className="w-4 h-4" />
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* One-Click Gemini Strategy Actions */}
-        <div>
-          <div className="flex items-center gap-1.5 mb-2">
-            <p className="text-xs font-semibold text-slate-700">{t.mindMap.geminiQuickActions}</p>
-            <InfoButton info={t.info.items.mindMapActions} tone="subtle" />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={!!aiLoading}
-              onClick={() => handleExpandAction('expand')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 transition-colors min-h-[42px]"
-            >
-              {aiLoading === 'expand' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-              ) : (
-                <GitBranch className="w-3.5 h-3.5 text-slate-600" />
-              )}
-              <span>{t.mindMap.expandStrategies}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!!aiLoading}
-              onClick={() => handleExpandAction('leverage_skills')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-xs font-medium text-blue-900 hover:bg-blue-100/70 disabled:opacity-50 transition-colors min-h-[42px]"
-            >
-              {aiLoading === 'leverage_skills' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-              ) : (
-                <Wrench className="w-3.5 h-3.5 text-blue-600" />
-              )}
-              <span>{t.mindMap.useMySkills}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!!aiLoading}
-              onClick={() => handleExpandAction('pivot')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 transition-colors min-h-[42px]"
-            >
-              {aiLoading === 'pivot' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-600" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5 text-violet-600" />
-              )}
-              <span>{t.mindMap.pivotConcept}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={!!aiLoading}
-              onClick={() => handleExpandAction('stress_test')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 transition-colors min-h-[42px]"
-            >
-              {aiLoading === 'stress_test' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />
-              ) : (
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-              )}
-              <span>{t.mindMap.stressTestRisks}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Edit Node Fields (explicit Save button — no auto-save) */}
-        <div className="pt-3 border-t border-slate-100 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1">
-              <label htmlFor="node-label" className="block text-xs font-medium text-slate-600">
-                {t.mindMap.nodeTitle}
-              </label>
-              <InfoButton info={t.info.items.mindMapNodeFields} tone="subtle" />
-            </span>
-            {isNodeDirty && (
-              <span className="text-[11px] font-semibold text-amber-700">
-                {t.common.unsavedChanges}
-              </span>
-            )}
-          </div>
-          <input
-            id="node-label"
-            type="text"
-            value={draftLabel}
-            onChange={(e) => setDraftLabel(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
-          />
-
-          {selectedNode.parentId !== null && (
-            <div>
-              <label htmlFor="node-cat" className="block text-xs font-medium text-slate-600 mb-1">
-                {t.mindMap.branchType}
-              </label>
-              <select
-                id="node-cat"
-                value={draftCategory}
-                onChange={(e) => setDraftCategory(e.target.value as NodeCategory)}
+              <input
+                id="node-label"
+                type="text"
+                autoFocus
+                value={draftLabel}
+                onChange={(e) => setDraftLabel(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
-              >
-                <option value="strategy">{t.mindMap.categories.strategy}</option>
-                <option value="skill_leverage">{t.mindMap.categories.skill_leverage}</option>
-                <option value="channel">{t.mindMap.categories.channel}</option>
-                <option value="monetization">{t.mindMap.categories.monetization}</option>
-                <option value="pivot">{t.mindMap.categories.pivot}</option>
-                <option value="risk">{t.mindMap.categories.risk}</option>
-              </select>
+              />
+
+              {selectedNode.parentId !== null && (
+                <div>
+                  <label htmlFor="node-cat" className="block text-xs font-semibold text-slate-700 mb-1">
+                    {t.mindMap.branchType}
+                  </label>
+                  <select
+                    id="node-cat"
+                    value={draftCategory}
+                    onChange={(e) => setDraftCategory(e.target.value as NodeCategory)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none min-h-[42px]"
+                  >
+                    {BRANCH_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {t.mindMap.categories[cat]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label htmlFor="node-details" className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t.mindMap.detailsNotes}
+                </label>
+                <textarea
+                  id="node-details"
+                  rows={5}
+                  value={draftDetails}
+                  onChange={(e) => setDraftDetails(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none leading-relaxed"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleCancelEdit}
+                  className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveNode}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors min-h-[44px]"
+                >
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>{t.mindMap.saveNode}</span>
+                </button>
+              </div>
             </div>
-          )}
+          ) : (
+            /* PREVIEW MODE (Default when clicking a node) */
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-medium text-slate-500">
+                      {t.mindMap.previewModeLabel} · {t.mindMap.categories[selectedNode.category]}
+                    </p>
+                    <h4 className="mt-1 text-base font-bold text-slate-900 leading-snug">
+                      {selectedNode.label}
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingNode(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors shrink-0 min-h-[38px]"
+                  >
+                    <Edit3 className="w-3.5 h-3.5 text-blue-600" />
+                    <span>{t.mindMap.editNode}</span>
+                  </button>
+                </div>
 
-          <div>
-            <label htmlFor="node-details" className="block text-xs font-medium text-slate-600 mb-1">
-              {t.mindMap.detailsNotes}
-            </label>
-            <textarea
-              id="node-details"
-              rows={3}
-              value={draftDetails}
-              onChange={(e) => setDraftDetails(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none leading-relaxed"
-            />
+                <div className="pt-2 border-t border-slate-200/80 text-xs text-slate-600 space-y-1">
+                  {selectedParentNode ? (
+                    <p>
+                      <span className="font-medium text-slate-700">{t.mindMap.parentContextLabel}: </span>
+                      <span>{selectedParentNode.label}</span>
+                    </p>
+                  ) : null}
+                  <p className="text-[11px] text-slate-500">
+                    {selectedNode.parentId === null ? t.mindMap.rootRoleLabel : t.mindMap.childRoleLabel}
+                  </p>
+                </div>
+
+                <div className="pt-2 border-t border-slate-200/80">
+                  <p className="text-xs font-semibold text-slate-700 mb-1">
+                    {t.mindMap.detailsNotes}
+                  </p>
+                  <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
+                    {selectedNode.details.trim() ? selectedNode.details : t.mindMap.noDetailsYet}
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600 leading-relaxed">
+                {t.mindMap.hierarchyImpactHint}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setInspectorTab('ai')}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-2.5 text-xs font-semibold text-blue-900 hover:bg-blue-100/70 transition-colors min-h-[44px]"
+              >
+                <Sparkles className="w-4 h-4 text-blue-600" />
+                <span>{t.mindMap.promptAiTab}</span>
+              </button>
+            </div>
+          )
+        ) : (
+          /* PROMPT AI & QUICK ACTIONS TAB (Completely separated from Edit Node) */
+          <div className="space-y-4">
+            {aiError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                {aiError}
+              </div>
+            )}
+
+            {lastInsight && (
+              <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-950 leading-relaxed">
+                <span className="font-semibold text-blue-800">{t.mindMap.founderFitInsight}: </span>
+                {lastInsight}
+              </div>
+            )}
+
+            {/* Custom AI Prompt */}
+            <div>
+              <label htmlFor="node-ai-prompt" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                {t.mindMap.aiPromptLabel} &ldquo;{selectedNode.label}&rdquo;
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="node-ai-prompt"
+                  type="text"
+                  value={customPrompt}
+                  onChange={(e) => setCustomPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleExpandAction('custom');
+                    }
+                  }}
+                  placeholder={t.mindMap.aiPromptPlaceholder}
+                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none min-h-[42px]"
+                />
+                <button
+                  type="button"
+                  disabled={!!aiLoading || !customPrompt.trim()}
+                  onClick={() => handleExpandAction('custom')}
+                  className="inline-flex items-center justify-center rounded-lg bg-blue-600 px-3.5 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors min-h-[42px] min-w-[44px]"
+                  aria-label={t.mindMap.aiPromptLabel}
+                >
+                  {aiLoading === 'custom' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* One-Click Gemini Strategy Actions */}
+            <div>
+              <div className="flex items-center gap-1.5 mb-2">
+                <p className="text-xs font-semibold text-slate-700">{t.mindMap.geminiQuickActions}</p>
+                <InfoButton info={t.info.items.mindMapActions} tone="subtle" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={!!aiLoading}
+                  onClick={() => handleExpandAction('expand')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 transition-colors min-h-[42px]"
+                >
+                  {aiLoading === 'expand' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                  ) : (
+                    <GitBranch className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+                  )}
+                  <span className="truncate">{t.mindMap.expandStrategies}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!!aiLoading}
+                  onClick={() => handleExpandAction('leverage_skills')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/60 px-3 py-2 text-xs font-medium text-blue-900 hover:bg-blue-100/70 disabled:opacity-50 transition-colors min-h-[42px]"
+                >
+                  {aiLoading === 'leverage_skills' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                  ) : (
+                    <Wrench className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                  )}
+                  <span className="truncate">{t.mindMap.useMySkills}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!!aiLoading}
+                  onClick={() => handleExpandAction('pivot')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 transition-colors min-h-[42px]"
+                >
+                  {aiLoading === 'pivot' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-600 shrink-0" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+                  )}
+                  <span className="truncate">{t.mindMap.pivotConcept}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!!aiLoading}
+                  onClick={() => handleExpandAction('stress_test')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 transition-colors min-h-[42px]"
+                >
+                  {aiLoading === 'stress_test' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  )}
+                  <span className="truncate">{t.mindMap.stressTestRisks}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Action: Create New Option Nodes from All Categories */}
+            <div className="pt-3 border-t border-slate-200 space-y-2.5">
+              <div>
+                <p className="text-xs font-semibold text-slate-800">
+                  {t.mindMap.categoryOptionsTitle}
+                </p>
+                <p className="text-[11px] text-slate-500 leading-relaxed mt-0.5">
+                  {t.mindMap.categoryOptionsDesc}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {BRANCH_CATEGORIES.map((cat) => {
+                  const isActiveCat = activeOptionCategory === cat;
+                  const isBusy = aiLoading === `cat:${cat}`;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      disabled={!!aiLoading}
+                      onClick={() => handleGenerateCategoryOptions(cat)}
+                      className={`inline-flex items-center justify-between gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors min-h-[38px] ${
+                        isActiveCat
+                          ? 'border-blue-600 bg-blue-50 text-blue-900'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      } disabled:opacity-50`}
+                    >
+                      <span className="truncate">{t.mindMap.categories[cat]}</span>
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Multi-Select Option Picker Results */}
+              {categoryOptions.length > 0 && activeOptionCategory && (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-900">
+                      {t.mindMap.categories[activeOptionCategory]} · {t.mindMap.selectOptionsHint}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategoryOptions([]);
+                        setSelectedOptionIds(new Set());
+                        setActiveOptionCategory(null);
+                      }}
+                      className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                    >
+                      {t.mindMap.dismissOptions}
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-3 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOptionIds(new Set(categoryOptions.map((o) => o.id)))}
+                      className="font-semibold text-blue-600 hover:text-blue-700"
+                    >
+                      {t.mindMap.selectAllOptions}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOptionIds(new Set())}
+                      className="font-medium text-slate-500 hover:text-slate-800"
+                    >
+                      {t.mindMap.clearSelection}
+                    </button>
+                  </div>
+
+                  <div className="space-y-2">
+                    {categoryOptions.map((opt) => {
+                      const checked = selectedOptionIds.has(opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => toggleOptionSelected(opt.id)}
+                          className={`w-full text-left rounded-lg border p-2.5 transition-colors flex items-start gap-2.5 ${
+                            checked
+                              ? 'border-blue-600 bg-white ring-1 ring-blue-600/20'
+                              : 'border-slate-200 bg-white/90 hover:border-slate-300'
+                          }`}
+                        >
+                          {checked ? (
+                            <CheckSquare className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                          ) : (
+                            <Square className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-slate-900 leading-snug">
+                              {opt.label}
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-slate-600 leading-relaxed">
+                              {opt.details}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={selectedOptionIds.size === 0}
+                    onClick={handleAddSelectedCategoryOptions}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-45 transition-colors min-h-[42px]"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>
+                      {t.mindMap.addSelectedOptions} ({selectedOptionIds.size})
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-
-          <button
-            type="button"
-            disabled={!isNodeDirty}
-            onClick={handleSaveNode}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-45 transition-colors min-h-[44px]"
-          >
-            <Check className="w-4 h-4 shrink-0" />
-            <span>{t.mindMap.saveNode}</span>
-          </button>
-        </div>
+        )}
       </div>
 
       {/* Footer Node Controls */}
@@ -721,7 +1205,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>{t.mindMap.addChild}</span>
+          <span>{selectedNode.parentId === null ? t.mindMap.addPillar : t.mindMap.addChild}</span>
         </button>
 
         {selectedNode.parentId !== null && (
@@ -761,7 +1245,10 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
             <span aria-hidden="true">/</span>
             <span>{t.mindMap.mindMap}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{idea.mindMap.nodes.length} {t.mindMap.nodes}</span>
+            <span className="font-mono tabular-nums">
+              {visibleNodes.length}
+              {categoryFilter !== 'all' ? `/${idea.mindMap.nodes.length}` : ''} {t.mindMap.nodes}
+            </span>
           </div>
           <div className="flex items-center gap-1.5 min-w-0">
             <h1 className="text-base sm:text-lg font-semibold text-slate-900 truncate">
@@ -832,57 +1319,116 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Mobile Branch List View (single document scroll, zero nested scrolling) */}
+      {/* Category Filter Strip (Desktop & Mobile) */}
+      <div className="bg-slate-50/90 border-b border-slate-200 px-4 sm:px-6 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 shrink-0 mr-1">
+          <Filter className="w-3.5 h-3.5 text-slate-400" />
+        </span>
+        <button
+          type="button"
+          onClick={() => handleSelectCategoryFilter('all')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+            categoryFilter === 'all'
+              ? 'bg-slate-900 text-white'
+              : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300'
+          }`}
+        >
+          <span>{t.mindMap.categoryFilterAll}</span>
+          <span className="font-mono text-[11px] opacity-80 tabular-nums">
+            ({idea.mindMap.nodes.length})
+          </span>
+        </button>
+        {ALL_CATEGORIES.map((cat) => {
+          const count = categoryCounts[cat] || 0;
+          const isActive = categoryFilter === cat;
+          return (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => handleSelectCategoryFilter(cat)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+                isActive
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300'
+              }`}
+            >
+              <span>{t.mindMap.categories[cat]}</span>
+              <span className="font-mono text-[11px] opacity-80 tabular-nums">({count})</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Mobile Branch List View */}
       {mobileView === 'list' && (
         <div className="lg:hidden p-4 space-y-3 bg-slate-50 pb-24 md:pb-8">
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span>{t.mindMap.tapBranchHint}</span>
-            <span className="font-mono tabular-nums">{idea.mindMap.nodes.length} {t.mindMap.nodes}</span>
+            <span className="font-mono tabular-nums">
+              {visibleNodes.length} {t.mindMap.nodes}
+            </span>
           </div>
-          {idea.mindMap.nodes.map((node) => {
-            const meta = CATEGORY_META[node.category];
-            const parent = node.parentId
-              ? idea.mindMap.nodes.find((n) => n.id === node.parentId)
-              : null;
-            const isRoot = node.parentId === null;
-            const isSelected = node.id === selectedNodeId;
-            return (
+          {visibleNodes.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center">
+              <p className="text-sm font-medium text-slate-700">{t.mindMap.emptyFilterTitle}</p>
               <button
-                key={node.id}
                 type="button"
-                onClick={() => {
-                  setSelectedNodeId(node.id);
-                  setShowInspectorMobile(true);
-                }}
-                className={`w-full text-left rounded-2xl border p-4 transition-all active:scale-[0.98] min-h-[68px] ${
-                  isRoot
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : isSelected
-                      ? 'border-blue-500 bg-white ring-1 ring-blue-500/20 text-slate-900'
-                      : 'border-slate-200 bg-white text-slate-900'
-                }`}
+                onClick={() => handleSelectCategoryFilter('all')}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white"
               >
-                <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
-                  <span className={`font-semibold ${meta.text}`}>{t.mindMap.categories[node.category]}</span>
-                  {parent && (
-                    <span className="text-slate-400 truncate max-w-[160px]">
-                      {t.mindMap.fromParent} {parent.label}
-                    </span>
-                  )}
-                </div>
-                <p className="text-sm font-semibold">{node.label}</p>
-                {node.details && (
-                  <p
-                    className={`mt-1 text-xs leading-relaxed ${
-                      isRoot ? 'text-slate-300' : 'text-slate-600'
-                    }`}
-                  >
-                    {node.details}
-                  </p>
-                )}
+                {t.mindMap.showAllCategories}
               </button>
-            );
-          })}
+            </div>
+          ) : (
+            visibleNodes.map((node) => {
+              const meta = CATEGORY_META[node.category];
+              const parent = node.parentId
+                ? idea.mindMap.nodes.find((n) => n.id === node.parentId)
+                : null;
+              const isRoot = node.parentId === null;
+              const isSelected = node.id === selectedNodeId;
+              return (
+                <button
+                  key={node.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedNodeId(node.id);
+                    setInspectorTab('node');
+                    setIsEditingNode(false);
+                    setShowInspectorMobile(true);
+                  }}
+                  className={`w-full text-left rounded-2xl border p-4 transition-all active:scale-[0.98] min-h-[68px] ${
+                    isRoot
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : isSelected
+                        ? 'border-blue-500 bg-white ring-1 ring-blue-500/20 text-slate-900'
+                        : 'border-slate-200 bg-white text-slate-900'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
+                    <span className={`font-semibold ${meta.text}`}>
+                      {t.mindMap.categories[node.category]}
+                    </span>
+                    {parent && (
+                      <span className="text-slate-400 truncate max-w-[160px]">
+                        {t.mindMap.fromParent} {parent.label}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm font-semibold">{node.label}</p>
+                  {node.details && (
+                    <p
+                      className={`mt-1 text-xs leading-relaxed ${
+                        isRoot ? 'text-slate-300' : 'text-slate-600'
+                      }`}
+                    >
+                      {node.details}
+                    </p>
+                  )}
+                </button>
+              );
+            })
+          )}
         </div>
       )}
 
@@ -899,7 +1445,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
               e.preventDefault();
             }
             const delta = e.deltaY > 0 ? -0.06 : 0.06;
-            setZoom((z) => Math.max(0.4, Math.min(1.5, Number((z + delta).toFixed(2)))));
+            applyZoom(zoom + delta);
           }}
           className="flex-1 relative overflow-hidden mindmap-grid-bg touch-none select-none cursor-grab active:cursor-grabbing"
         >
@@ -913,9 +1459,9 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
           >
             {/* SVG Edges */}
             <svg className="absolute inset-0 w-full h-full pointer-events-none">
-              {idea.mindMap.edges.map((edge) => {
-                const src = idea.mindMap.nodes.find((n) => n.id === edge.sourceId);
-                const tgt = idea.mindMap.nodes.find((n) => n.id === edge.targetId);
+              {visibleEdges.map((edge) => {
+                const src = visibleNodes.find((n) => n.id === edge.sourceId);
+                const tgt = visibleNodes.find((n) => n.id === edge.targetId);
                 if (!src || !tgt) return null;
                 const srcPos = getNodeCoords(src);
                 const tgtPos = getNodeCoords(tgt);
@@ -936,7 +1482,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
             </svg>
 
             {/* Draggable Nodes */}
-            {idea.mindMap.nodes.map((node) => {
+            {visibleNodes.map((node) => {
               const meta = CATEGORY_META[node.category];
               const isSelected = node.id === selectedNodeId;
               const isRoot = node.parentId === null;
@@ -997,24 +1543,50 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
             })}
           </div>
 
+          {/* Empty Filter Overlay */}
+          {visibleNodes.length === 0 && (
+            <div
+              data-canvas-control="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute inset-0 flex items-center justify-center p-4 pointer-events-none"
+            >
+              <div className="pointer-events-auto rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-xs p-6 text-center shadow-sm max-w-xs">
+                <p className="text-sm font-semibold text-slate-900">{t.mindMap.emptyFilterTitle}</p>
+                <button
+                  type="button"
+                  onClick={() => handleSelectCategoryFilter('all')}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800"
+                >
+                  {t.mindMap.showAllCategories}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Canvas Zoom / Fit Controls */}
-          <div className="absolute bottom-3 left-3 sm:bottom-4 sm:left-4 flex items-center gap-0.5 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs p-1 shadow-sm">
+          <div
+            data-canvas-control="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute bottom-3 left-3 sm:bottom-4 sm:left-4 z-10 flex items-center gap-0.5 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs p-1 shadow-sm"
+          >
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.1).toFixed(2))))}
+              onClick={() => applyZoom(zoom - 0.12)}
               className="p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[40px] min-w-[40px] flex items-center justify-center"
-              aria-label="Zoom out"
+              aria-label={t.mindMap.zoomOut}
+              title={t.mindMap.zoomOut}
             >
               <ZoomOut className="w-4 h-4" />
             </button>
-            <span className="font-mono text-xs text-slate-600 px-1.5 tabular-nums">
+            <span className="font-mono text-xs text-slate-600 px-1.5 tabular-nums select-none">
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
-              onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))}
+              onClick={() => applyZoom(zoom + 0.12)}
               className="p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[40px] min-w-[40px] flex items-center justify-center"
-              aria-label="Zoom in"
+              aria-label={t.mindMap.zoomIn}
+              title={t.mindMap.zoomIn}
             >
               <ZoomIn className="w-4 h-4" />
             </button>
@@ -1022,8 +1594,8 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
               type="button"
               onClick={fitToView}
               className="p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[40px] min-w-[40px] flex items-center justify-center"
-              aria-label="Fit mind map to screen"
-              title="Fit to screen"
+              aria-label={t.mindMap.fitToScreen}
+              title={t.mindMap.fitToScreen}
             >
               <Maximize2 className="w-4 h-4" />
             </button>
@@ -1033,8 +1605,14 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
           {selectedNode && !showInspectorMobile && (
             <button
               type="button"
-              onClick={() => setShowInspectorMobile(true)}
-              className="lg:hidden absolute bottom-3 right-3 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-medium text-white shadow-lg active:scale-[0.97] transition-all min-h-[44px]"
+              data-canvas-control="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                setInspectorTab('ai');
+                setIsEditingNode(false);
+                setShowInspectorMobile(true);
+              }}
+              className="lg:hidden absolute bottom-3 right-3 z-10 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-medium text-white shadow-lg active:scale-[0.97] transition-all min-h-[44px]"
             >
               <Sparkles className="w-4 h-4" />
               <span>{t.mindMap.aiExpandNode}</span>
@@ -1043,7 +1621,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
         </div>
 
         {/* Desktop Side Inspector */}
-        <aside className="hidden lg:block w-[360px] border-l border-slate-200 bg-white p-5 overflow-hidden">
+        <aside className="hidden lg:block w-[370px] border-l border-slate-200 bg-white p-5 overflow-hidden">
           {inspectorBody}
         </aside>
       </div>

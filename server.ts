@@ -203,6 +203,46 @@ function formatRequiredSkillsContext(requiredSkills: unknown): string {
     .join('\n');
 }
 
+function formatMindMapHierarchy(nodes: unknown): string {
+  if (!Array.isArray(nodes) || nodes.length === 0) {
+    return 'Root concept only.';
+  }
+  const list = nodes as {
+    id?: string;
+    parentId?: string | null;
+    label?: string;
+    category?: string;
+    details?: string;
+  }[];
+  const byId = new Map(list.map((n) => [n.id, n]));
+  const getDepth = (node: typeof list[number]): number => {
+    let depth = 0;
+    let cur = node;
+    const seen = new Set<string>();
+    while (cur.parentId && !seen.has(cur.id || '')) {
+      if (cur.id) seen.add(cur.id);
+      const parent = byId.get(cur.parentId);
+      if (!parent) break;
+      depth += 1;
+      cur = parent;
+    }
+    return depth;
+  };
+  return list
+    .map((n) => {
+      const depth = getDepth(n);
+      const parent = n.parentId ? byId.get(n.parentId) : null;
+      const roleTag =
+        depth === 0
+          ? 'Core Concept'
+          : depth === 1
+            ? 'Core Pillar'
+            : `Sub-Node under "${parent?.label || 'Branch'}"`;
+      return `${'  '.repeat(Math.min(depth, 3))}- [${n.category || 'strategy'} | ${roleTag}] ${n.label || ''}${n.details ? `: ${n.details}` : ''}`;
+    })
+    .join('\n');
+}
+
 function formatLanguageDirective(language: unknown): string {
   if (language === 'id') {
     return [
@@ -808,6 +848,279 @@ Avoid duplicating existing nodes. Keep labels crisp (3-6 words) and details prac
   }
 });
 
+app.post('/api/ai/category-options', requireAuth, async (req, res) => {
+  try {
+    const { idea, founderProfile, selectedNode, allNodes, category, language } = req.body ?? {};
+    const validCategories = [
+      'skill_leverage',
+      'strategy',
+      'channel',
+      'monetization',
+      'pivot',
+      'risk',
+    ] as const;
+    if (!idea?.title || !selectedNode?.label || !validCategories.includes(category)) {
+      res.status(400).json({ error: 'Idea context, selected node, and valid category are required.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    const hierarchy = formatMindMapHierarchy(allNodes);
+
+    const categoryGuidance: Record<string, string> = {
+      skill_leverage:
+        'Generate 5 distinct ways the founder can directly turn their specific skills, industry experience, or passion into an unfair execution advantage attached to this node.',
+      strategy:
+        'Generate 5 distinct product wedges, positioning choices, or go-to-market execution strategies attached to this node.',
+      channel:
+        'Generate 5 concrete customer acquisition, partnership, community, or outbound distribution channels tailored to the founder’s constraints.',
+      monetization:
+        'Generate 5 realistic pricing models, packaging tiers, or revenue mechanisms suited to this target customer.',
+      pivot:
+        'Generate 5 bold yet practical pivot angles, niche focuses, or business-model shifts branching from this node.',
+      risk:
+        'Generate 5 specific operational, market, unit-economics, or founder-skill risks and blind spots branching from this node.',
+    };
+
+    const prompt = `You are a pragmatic startup strategist helping a founder pick concrete options to add to their business Mind Map.
+
+${formatLanguageDirective(language)}
+
+${formatFounderContext(founderProfile)}
+
+Business Idea: ${idea.title}
+Summary: ${idea.summary}
+Target Market: ${idea.targetMarket || 'Unspecified'}
+
+Existing Mind Map Hierarchy:
+${hierarchy}
+
+Parent Node Where Selected Options Will Attach:
+Label: ${selectedNode.label}
+Category: ${selectedNode.category}
+Details: ${selectedNode.details || 'None'}
+
+Requested Option Category: ${category}
+Directive: ${categoryGuidance[category]}
+
+Generate exactly 5 distinct, non-overlapping candidate nodes in category "${category}" so the user can select one or more to add to the Mind Map.
+Avoid duplicating existing nodes. Keep labels crisp (3-6 words) and details practical (1-2 sentences).
+Also provide a 1-sentence strategicInsight explaining how these "${category}" options align with the founder's profile.`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            strategicInsight: { type: Type.STRING },
+            options: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  details: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    enum: ['skill_leverage', 'strategy', 'channel', 'monetization', 'pivot', 'risk'],
+                  },
+                },
+                required: ['label', 'details', 'category'],
+              },
+            },
+          },
+          required: ['strategicInsight', 'options'],
+        },
+      },
+    });
+
+    const parsed = parseGeminiJson<{
+      strategicInsight?: string;
+      options?: { label: string; details: string; category: string }[];
+    }>(response.text, { strategicInsight: '', options: [] });
+
+    res.json({
+      strategicInsight: parsed.strategicInsight || '',
+      options: Array.isArray(parsed.options)
+        ? parsed.options.map((opt) => ({
+            label: opt.label,
+            details: opt.details,
+            category,
+          }))
+        : [],
+    });
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.post('/api/ai/apply-pivot', requireAuth, async (req, res) => {
+  try {
+    const {
+      idea,
+      founderProfile,
+      nodes,
+      requiredSkills,
+      questions,
+      validationReport,
+      pivotDirection,
+      language,
+    } = req.body ?? {};
+
+    if (!idea?.title || typeof pivotDirection !== 'string' || !pivotDirection.trim()) {
+      res.status(400).json({ error: 'Idea context and chosen pivot direction are required.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    const hierarchy = formatMindMapHierarchy(nodes);
+    const qaSummary =
+      Array.isArray(questions) && questions.length > 0
+        ? questions
+            .filter((q: { answer?: string }) => q.answer && q.answer.trim())
+            .map((q: { question: string; answer?: string; category: string }) => `[${q.category}] Q: ${q.question}\nA: ${q.answer}`)
+            .join('\n\n')
+        : 'No answered Q&A yet.';
+
+    const reportContext = validationReport
+      ? [
+          `Prior Verdict: ${validationReport.verdict} — ${validationReport.verdictHeadline}`,
+          `Scores: Overall ${validationReport.overallScore}/100 | Skill Fit ${validationReport.skillFitScore}/100 | Market ${validationReport.marketViabilityScore}/100 | Execution ${validationReport.executionReadinessScore}/100`,
+          `Executive Summary: ${validationReport.executiveSummary}`,
+          `Matching Strengths: ${(validationReport.skillAlignmentAnalysis?.matchingStrengths || []).join('; ')}`,
+          `Critical Skill/Resource Gaps to Solve: ${(validationReport.skillAlignmentAnalysis?.criticalGaps || []).join('; ')}`,
+          `Key Risks to Mitigate: ${(validationReport.riskAnalysis || []).map((r: { risk: string; severity: string }) => `[${r.severity}] ${r.risk}`).join('; ')}`,
+          `Prior Pivot Recommendations: ${(validationReport.pivotRecommendations || []).join('; ')}`,
+        ].join('\n')
+      : 'No prior validation report compiled.';
+
+    const prompt = `You are a senior startup turnaround and venture architect.
+The founder has reviewed the prior validation analysis and decided to PIVOT this business concept.
+Your job is to synthesize ALL prior analysis findings (scores, skill gaps, risks, Q&A answers, Mind Map insights) with the founder's real profile and chosen pivot direction to create a comprehensive, stronger pivoted business concept.
+
+${formatLanguageDirective(language)}
+
+${formatFounderContext(founderProfile)}
+
+Original Idea:
+Title: ${idea.title}
+Summary: ${idea.summary}
+Target Market: ${idea.targetMarket || 'Unspecified'}
+
+Prior Required Skillset Checklist:
+${formatRequiredSkillsContext(requiredSkills)}
+
+Prior Mind Map Context:
+${hierarchy}
+
+Prior Answered Q&A:
+${qaSummary}
+
+Prior Validation Analysis Results:
+${reportContext}
+
+Chosen Pivot Direction from Founder:
+${pivotDirection.trim()}
+
+Deliver a complete, deeply grounded pivoted concept package:
+1. title: sharp new pivoted concept title (3-7 words)
+2. summary: 2-3 clear sentences explaining the pivoted offer, target workflow, and how it fixes the prior weaknesses
+3. targetMarket: specific, reachable early-adopter segment for the pivot
+4. pivotRationale: 2-3 sentences summarizing what changed from the original validation analysis and why founder fit / economics are stronger now
+5. nodes: 6 comprehensive Mind Map core pillars (covering skill_leverage, strategy, channel, monetization, risk, pivot) reflecting the pivoted direction and prior insights
+6. requiredSkills: 6 concrete skills required to execute the pivoted business (with matchedWithProfile evaluated against the founder profile)
+7. questions: 4 targeted validation Q&A questions (with rationale, category, and 3 suggestedOptions each) to validate the new pivot's critical assumptions.`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            targetMarket: { type: Type.STRING },
+            pivotRationale: { type: Type.STRING },
+            nodes: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  label: { type: Type.STRING },
+                  details: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
+                  },
+                },
+                required: ['label', 'details', 'category'],
+              },
+            },
+            requiredSkills: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  skill: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    enum: [
+                      'Technical',
+                      'Sales & Growth',
+                      'Operations',
+                      'Domain & Compliance',
+                      'Finance & Strategy',
+                    ],
+                  },
+                  importance: {
+                    type: Type.STRING,
+                    enum: ['Critical', 'Important', 'Nice to Have'],
+                  },
+                  whyNeeded: { type: Type.STRING },
+                  matchedWithProfile: { type: Type.BOOLEAN },
+                },
+                required: ['skill', 'category', 'importance', 'whyNeeded', 'matchedWithProfile'],
+              },
+            },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING },
+                  rationale: { type: Type.STRING },
+                  category: {
+                    type: Type.STRING,
+                    enum: ['skill_fit', 'market', 'execution', 'unit_economics', 'risk'],
+                  },
+                  suggestedOptions: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                },
+                required: ['question', 'rationale', 'category', 'suggestedOptions'],
+              },
+            },
+          },
+          required: ['title', 'summary', 'targetMarket', 'pivotRationale', 'nodes', 'requiredSkills', 'questions'],
+        },
+      },
+    });
+
+    const parsed = parseGeminiJson(response.text, {});
+    res.json(parsed);
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
 app.post('/api/ai/generate-questions', requireAuth, async (req, res) => {
   try {
     const { idea, founderProfile, nodes, requiredSkills, existingQuestions, language } = req.body ?? {};
@@ -817,9 +1130,7 @@ app.post('/api/ai/generate-questions', requireAuth, async (req, res) => {
     }
 
     const ai = getGeminiClient();
-    const mapSummary = Array.isArray(nodes)
-      ? nodes.map((n: { label: string; category: string; details?: string }) => `- [${n.category}] ${n.label}: ${n.details || ''}`).join('\n')
-      : '';
+    const mapSummary = formatMindMapHierarchy(nodes);
 
     const priorQA =
       Array.isArray(existingQuestions) && existingQuestions.length > 0
@@ -904,9 +1215,7 @@ app.post('/api/ai/compile-report', requireAuth, async (req, res) => {
     }
 
     const ai = getGeminiClient();
-    const mapSummary = Array.isArray(nodes)
-      ? nodes.map((n: { label: string; category: string; details?: string }) => `- [${n.category}] ${n.label}: ${n.details || ''}`).join('\n')
-      : '';
+    const mapSummary = formatMindMapHierarchy(nodes);
 
     const qaSummary =
       Array.isArray(questions) && questions.length > 0
@@ -1041,9 +1350,7 @@ app.post('/api/ai/lean-canvas', requireAuth, async (req, res) => {
     }
 
     const ai = getGeminiClient();
-    const mapSummary = Array.isArray(nodes)
-      ? nodes.map((n: { label: string; category: string }) => `- [${n.category}] ${n.label}`).join('\n')
-      : '';
+    const mapSummary = formatMindMapHierarchy(nodes);
 
     const reportContext = validationReport
       ? `Validation Verdict: ${validationReport.verdict} (${validationReport.overallScore}/100) — ${validationReport.verdictHeadline}`
@@ -1140,12 +1447,7 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
     }
 
     const ai = getGeminiClient();
-    const mapSummary = Array.isArray(nodes)
-      ? nodes
-          .slice(0, 35)
-          .map((n: { label: string; category: string; details?: string }) => `- [${n.category}] ${n.label}${n.details ? `: ${n.details}` : ''}`)
-          .join('\n')
-      : 'None yet';
+    const mapSummary = formatMindMapHierarchy(Array.isArray(nodes) ? nodes.slice(0, 35) : []);
 
     const reportSummary = validationReport
       ? `Validation Verdict: ${validationReport.verdict} (${validationReport.overallScore}/100) — ${validationReport.verdictHeadline}`
