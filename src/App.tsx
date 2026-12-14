@@ -543,11 +543,16 @@ function AppShell() {
   };
 
   const resolvedView: TopView = topView === 'idea' && !activeIdea ? 'home' : topView;
+  const lockViewport = resolvedView === 'idea' && ideaSection === 'mindmap';
 
   return (
-    <div className="min-h-dvh w-full max-w-full flex flex-col bg-slate-50 text-slate-900 overflow-x-clip">
+    <div
+      className={`w-full max-w-full flex flex-col bg-slate-50 text-slate-900 ${
+        lockViewport ? 'h-dvh overflow-hidden' : 'min-h-dvh overflow-x-clip'
+      }`}
+    >
       {/* Global Top Bar: Brand | Home & Profile Builder | Desktop New Idea + Top-Right User Menu */}
-      <header className="sticky top-0 z-30 pt-safe bg-white/95 backdrop-blur-md border-b border-slate-200">
+      <header className="sticky top-0 z-30 shrink-0 pt-safe bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="h-12 md:h-16 px-4 sm:px-6 flex items-center justify-between gap-3 md:gap-8">
         <button
           type="button"
@@ -723,7 +728,11 @@ function AppShell() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 flex flex-col min-w-0 w-full">
+      <main
+        className={`flex-1 flex flex-col min-w-0 w-full ${
+          lockViewport ? 'min-h-0 overflow-hidden' : ''
+        }`}
+      >
         {isHydrating ? (
           <div className="mx-auto w-full max-w-6xl px-4 sm:px-6 py-12 space-y-4">
             <div className="h-8 w-64 rounded-lg bg-slate-200 animate-pulse" />

@@ -30,7 +30,6 @@ import { createId, layoutChildNodes } from '../storage';
 import type { FounderProfile, IdeaRecord, MindMapNode, NodeCategory, RequiredSkillItem } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 import { InfoButton } from './InfoButton';
-import { RequiredSkillsPanel } from './RequiredSkillsPanel';
 import { useToast } from './ToastContext';
 
 const CATEGORY_META: Record<
@@ -129,7 +128,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
   const [aiError, setAiError] = useState<string | null>(null);
   const [lastInsight, setLastInsight] = useState<string | null>(null);
   const [showInspectorMobile, setShowInspectorMobile] = useState(false);
-  const [showSkillsDrawer, setShowSkillsDrawer] = useState(false);
+  const [showMobileToolsSheet, setShowMobileToolsSheet] = useState(false);
   const [mobileView, setMobileView] = useState<'canvas' | 'list'>(initialMobileView);
 
   // Category filter state
@@ -1223,15 +1222,43 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
   ) : null;
 
   return (
-    <div
-      className={`flex flex-col w-full min-w-0 ${
-        mobileView === 'canvas'
-          ? 'h-[calc(100dvh-154px)] md:h-[calc(100dvh-64px)]'
-          : 'min-h-0 lg:h-[calc(100dvh-64px)]'
-      }`}
-    >
-      {/* Workspace Toolbar */}
-      <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+    <div className="flex flex-col flex-1 min-h-0 h-full w-full min-w-0 overflow-hidden">
+      {/* Mobile / Tablet Compact 1-Row Header (maximizes canvas space) */}
+      <div className="lg:hidden bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+        <div className="min-w-0 flex items-center gap-1.5 flex-1">
+          <h1 className="text-sm font-semibold text-slate-900 truncate">{idea.title}</h1>
+          <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+            · {visibleNodes.length}
+            {categoryFilter !== 'all' ? `/${idea.mindMap.nodes.length}` : ''}
+          </span>
+          <InfoButton info={t.info.items.mindMapWorkspace} tone="subtle" />
+        </div>
+
+        <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 shrink-0 min-h-[36px]">
+          <button
+            type="button"
+            onClick={() => setMobileView('canvas')}
+            className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap min-h-[32px] ${
+              mobileView === 'canvas' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            {t.mindMap.canvas}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileView('list')}
+            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap min-h-[32px] ${
+              mobileView === 'list' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            <List className="w-3.5 h-3.5 shrink-0" />
+            <span>{t.mindMap.branches}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Desktop Workspace Toolbar */}
+      <div className="hidden lg:flex bg-white border-b border-slate-200 px-6 py-2.5 items-center justify-between gap-3 shrink-0">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
             <button
@@ -1251,54 +1278,17 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 min-w-0">
-            <h1 className="text-base sm:text-lg font-semibold text-slate-900 truncate">
-              {idea.title}
-            </h1>
+            <h1 className="text-lg font-semibold text-slate-900 truncate">{idea.title}</h1>
             <InfoButton info={t.info.items.mindMapWorkspace} tone="subtle" />
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
-          {/* Mobile Canvas vs List Toggle */}
-          <div className="lg:hidden grid grid-cols-2 sm:inline-flex items-center rounded-lg bg-slate-100 p-0.5 shrink-0 min-h-[44px] sm:min-h-[38px]">
-            <button
-              type="button"
-              onClick={() => setMobileView('canvas')}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors text-center truncate min-h-[40px] sm:min-h-[34px] ${
-                mobileView === 'canvas' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              {t.mindMap.canvas}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileView('list')}
-              className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors truncate min-h-[40px] sm:min-h-[34px] ${
-                mobileView === 'list' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              <List className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t.mindMap.branches}</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowSkillsDrawer(true)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap min-h-[44px] sm:min-h-[38px]"
-          >
-            <CheckSquare className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span className="tabular-nums truncate">
-              {t.mindMap.skills} ({(idea.requiredSkills || []).filter((s) => s.userCompleted).length}/
-              {(idea.requiredSkills || []).length})
-            </span>
-          </button>
-
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             disabled={!!aiLoading}
             onClick={handleBootstrapMap}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap min-h-[44px] sm:min-h-[38px]"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap min-h-[38px]"
           >
             {aiLoading === 'bootstrap' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
@@ -1311,7 +1301,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
           <button
             type="button"
             onClick={onProceedToValidation}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap min-h-[44px] sm:min-h-[38px]"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap min-h-[38px]"
           >
             <span className="truncate">{t.mindMap.validate}</span>
             <ArrowRight className="w-3.5 h-3.5 shrink-0" />
@@ -1319,8 +1309,8 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Category Filter Strip (Desktop & Mobile) */}
-      <div className="bg-slate-50/90 border-b border-slate-200 px-4 sm:px-6 py-2 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
+      {/* Desktop Category Filter Strip (mobile filters moved to bottom thumb dock & sheet) */}
+      <div className="hidden lg:flex bg-slate-50/90 border-b border-slate-200 px-6 py-2 items-center gap-2 overflow-x-auto no-scrollbar shrink-0">
         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 shrink-0 mr-1">
           <Filter className="w-3.5 h-3.5 text-slate-400" />
         </span>
@@ -1361,10 +1351,10 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
 
       {/* Mobile Branch List View */}
       {mobileView === 'list' && (
-        <div className="lg:hidden p-4 space-y-3 bg-slate-50 pb-24 md:pb-8">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>{t.mindMap.tapBranchHint}</span>
-            <span className="font-mono tabular-nums">
+        <div className="lg:hidden flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-4 space-y-3 bg-slate-50 pb-20 md:pb-12">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+            <span className="truncate">{t.mindMap.tapBranchHint}</span>
+            <span className="font-mono tabular-nums shrink-0">
               {visibleNodes.length} {t.mindMap.nodes}
             </span>
           </div>
@@ -1433,7 +1423,11 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
       )}
 
       {/* Main Split: Interactive Canvas + Desktop Inspector */}
-      <div className={`${mobileView === 'list' ? 'hidden lg:flex' : 'flex'} flex-1 overflow-hidden relative`}>
+      <div
+        className={`${
+          mobileView === 'list' ? 'hidden lg:flex' : 'flex'
+        } flex-1 min-h-0 overflow-hidden relative`}
+      >
         {/* Interactive Canvas */}
         <div
           ref={containerRef}
@@ -1563,28 +1557,57 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Canvas Zoom / Fit Controls */}
+          {/* Active Filter Chip on Mobile Canvas */}
+          {categoryFilter !== 'all' && (
+            <div
+              data-canvas-control="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="lg:hidden absolute top-2.5 left-2.5 z-10 inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-white/95 backdrop-blur-xs pl-2.5 pr-1 py-1 text-xs font-medium text-blue-800 shadow-xs"
+            >
+              <button
+                type="button"
+                onClick={() => setShowMobileToolsSheet(true)}
+                className="inline-flex items-center gap-1 min-h-[30px]"
+              >
+                <Filter className="w-3 h-3 text-blue-600 shrink-0" />
+                <span>{t.mindMap.categories[categoryFilter]}</span>
+                <span className="font-mono text-[11px] opacity-75 tabular-nums">
+                  ({visibleNodes.length})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectCategoryFilter('all')}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg min-h-[30px] min-w-[30px] flex items-center justify-center"
+                aria-label={t.mindMap.showAllCategories}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Canvas Zoom / Fit Controls (top-right on mobile so bottom stays open for thumb dock; bottom-left on desktop) */}
           <div
             data-canvas-control="true"
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-3 left-3 sm:bottom-4 sm:left-4 z-10 flex items-center gap-0.5 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs p-1 shadow-sm"
+            className="absolute top-2.5 right-2.5 lg:top-auto lg:right-auto lg:bottom-4 lg:left-4 z-10 flex items-center gap-0.5 rounded-xl border border-slate-200 bg-white/95 backdrop-blur-xs p-0.5 lg:p-1 shadow-sm"
           >
             <button
               type="button"
               onClick={() => applyZoom(zoom - 0.12)}
-              className="p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[40px] min-w-[40px] flex items-center justify-center"
+              className="p-1.5 lg:p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[36px] min-w-[36px] lg:min-h-[40px] lg:min-w-[40px] flex items-center justify-center"
               aria-label={t.mindMap.zoomOut}
               title={t.mindMap.zoomOut}
             >
               <ZoomOut className="w-4 h-4" />
             </button>
-            <span className="font-mono text-xs text-slate-600 px-1.5 tabular-nums select-none">
+            <span className="font-mono text-[11px] lg:text-xs text-slate-600 px-1 lg:px-1.5 tabular-nums select-none">
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
               onClick={() => applyZoom(zoom + 0.12)}
-              className="p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[40px] min-w-[40px] flex items-center justify-center"
+              className="p-1.5 lg:p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[36px] min-w-[36px] lg:min-h-[40px] lg:min-w-[40px] flex items-center justify-center"
               aria-label={t.mindMap.zoomIn}
               title={t.mindMap.zoomIn}
             >
@@ -1593,7 +1616,7 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
             <button
               type="button"
               onClick={fitToView}
-              className="p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[40px] min-w-[40px] flex items-center justify-center"
+              className="p-1.5 lg:p-2 text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 min-h-[36px] min-w-[36px] lg:min-h-[40px] lg:min-w-[40px] flex items-center justify-center"
               aria-label={t.mindMap.fitToScreen}
               title={t.mindMap.fitToScreen}
             >
@@ -1601,23 +1624,60 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
             </button>
           </div>
 
-          {/* Mobile Node Inspector Trigger */}
-          {selectedNode && !showInspectorMobile && (
-            <button
-              type="button"
-              data-canvas-control="true"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={() => {
-                setInspectorTab('ai');
-                setIsEditingNode(false);
-                setShowInspectorMobile(true);
-              }}
-              className="lg:hidden absolute bottom-3 right-3 z-10 inline-flex items-center gap-2 rounded-xl bg-blue-600 px-3.5 py-2.5 text-xs font-medium text-white shadow-lg active:scale-[0.97] transition-all min-h-[44px]"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>{t.mindMap.aiExpandNode}</span>
-            </button>
-          )}
+          {/* Mobile Thumb-Zone Floating Dock (Filter, Auto-Map + Selected Node AI) */}
+          <div
+            data-canvas-control="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="lg:hidden absolute bottom-2.5 left-2.5 right-2.5 z-10 flex items-center justify-between gap-2 pointer-events-none"
+          >
+            <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-md p-1 shadow-lg overflow-x-auto no-scrollbar min-w-0">
+              <button
+                type="button"
+                onClick={() => setShowMobileToolsSheet(true)}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 min-h-[40px] transition-colors ${
+                  categoryFilter !== 'all'
+                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                    : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Filter className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {categoryFilter === 'all'
+                    ? t.mindMap.filterBtn
+                    : t.mindMap.categories[categoryFilter]}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!!aiLoading}
+                onClick={handleBootstrapMap}
+                className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[40px] transition-colors"
+              >
+                {aiLoading === 'bootstrap' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                )}
+                <span>{t.mindMap.autoMap}</span>
+              </button>
+            </div>
+
+            {selectedNode && !showInspectorMobile && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectorTab('ai');
+                  setIsEditingNode(false);
+                  setShowInspectorMobile(true);
+                }}
+                className="pointer-events-auto inline-flex items-center gap-1.5 rounded-2xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg active:scale-[0.97] transition-all shrink-0 whitespace-nowrap min-h-[44px]"
+              >
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span>{t.mindMap.inspectNode}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Desktop Side Inspector */}
@@ -1643,35 +1703,173 @@ export const MindMapWorkspace: React.FC<MindMapWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Full-Screen on Mobile Required Skillset Modal */}
-      {showSkillsDrawer && (
+      {/* Mobile Thumb-Zone Floating Dock for Branches List Mode */}
+      {mobileView === 'list' && (
+        <div className="lg:hidden fixed bottom-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:bottom-4 left-3 right-3 z-30 flex items-center justify-center pointer-events-none">
+          <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border border-slate-200 bg-white/95 backdrop-blur-md p-1 shadow-lg overflow-x-auto no-scrollbar max-w-full">
+            <button
+              type="button"
+              onClick={() => setShowMobileToolsSheet(true)}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 min-h-[40px] transition-colors ${
+                categoryFilter !== 'all'
+                  ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {categoryFilter === 'all'
+                  ? t.mindMap.filterBtn
+                  : t.mindMap.categories[categoryFilter]}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!!aiLoading}
+              onClick={handleBootstrapMap}
+              className="inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0 min-h-[40px] transition-colors"
+            >
+              {aiLoading === 'bootstrap' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              )}
+              <span>{t.mindMap.autoMap}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onProceedToValidation}
+              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white whitespace-nowrap shrink-0 min-h-[40px]"
+            >
+              <span>{t.mindMap.validate}</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Slide-Up Bottom Sheet: Category Filters & Map Tools */}
+      {showMobileToolsSheet && (
         <div
-          className="fixed inset-0 z-50 flex items-stretch md:items-center justify-center bg-slate-950/50 backdrop-blur-xs md:p-4"
+          className="lg:hidden fixed inset-0 z-50 flex items-end md:items-center justify-center bg-slate-950/50 backdrop-blur-xs md:p-4"
           role="dialog"
           aria-modal="true"
-          aria-label={t.mindMap.requiredSkillsetTitle}
+          aria-label={t.mindMap.filtersAndTools}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowMobileToolsSheet(false);
+          }}
         >
-          <div className="w-full h-dvh md:h-auto md:max-w-2xl md:max-h-[86dvh] md:rounded-2xl bg-white px-5 sm:px-6 pt-safe-modal md:pt-6 pb-safe-footer md:border md:border-slate-200 md:shadow-2xl flex flex-col">
+          <div className="w-full md:max-w-lg rounded-t-3xl md:rounded-2xl bg-white px-5 pt-3 pb-safe-footer md:p-5 border-t md:border border-slate-200 shadow-2xl max-h-[85dvh] flex flex-col">
+            <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto mb-3 md:hidden shrink-0" />
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 shrink-0">
-              <h2 className="text-base font-bold text-slate-900 truncate">
-                {t.mindMap.requiredSkillsetTitle} — {idea.title}
-              </h2>
+              <h2 className="text-base font-bold text-slate-900">{t.mindMap.filtersAndTools}</h2>
               <button
                 type="button"
-                onClick={() => setShowSkillsDrawer(false)}
+                onClick={() => setShowMobileToolsSheet(false)}
                 className="p-2 -mr-2 text-slate-400 hover:text-slate-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
                 aria-label={t.newIdea.closeModal}
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="mt-4 overflow-y-auto overscroll-contain flex-1 pr-0.5">
-              <RequiredSkillsPanel
-                idea={idea}
-                founderProfile={founderProfile}
-                onUpdateIdea={onUpdateIdea}
-                compact
-              />
+
+            <div className="mt-4 space-y-5 overflow-y-auto overscroll-contain flex-1 pr-0.5">
+              <div>
+                <p className="text-xs font-semibold text-slate-500 mb-2">
+                  {t.mindMap.filterByCategory}
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectCategoryFilter('all');
+                      setShowMobileToolsSheet(false);
+                    }}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors min-h-[44px] ${
+                      categoryFilter === 'all'
+                        ? 'border-slate-900 bg-slate-900 text-white'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className="truncate">{t.mindMap.categoryFilterAll}</span>
+                    <span className="font-mono text-[11px] opacity-80 tabular-nums">
+                      {idea.mindMap.nodes.length}
+                    </span>
+                  </button>
+                  {ALL_CATEGORIES.map((cat) => {
+                    const count = categoryCounts[cat] || 0;
+                    const isActive = categoryFilter === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          handleSelectCategoryFilter(cat);
+                          setShowMobileToolsSheet(false);
+                        }}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors min-h-[44px] ${
+                          isActive
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span className="truncate">{t.mindMap.categories[cat]}</span>
+                        <span className="font-mono text-[11px] opacity-80 tabular-nums">
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100">
+                <p className="text-xs font-semibold text-slate-500 mb-2">
+                  {t.mindMap.quickActions}
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={!!aiLoading}
+                    onClick={() => {
+                      setShowMobileToolsSheet(false);
+                      handleBootstrapMap();
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 min-h-[44px]"
+                  >
+                    <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span className="truncate">{t.mindMap.autoMap}</span>
+                  </button>
+
+                  {mobileView === 'canvas' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMobileToolsSheet(false);
+                        fitToView();
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-800 hover:bg-slate-50 min-h-[44px]"
+                    >
+                      <Maximize2 className="w-4 h-4 text-slate-600 shrink-0" />
+                      <span className="truncate">{t.mindMap.fitToScreen}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileToolsSheet(false);
+                      onProceedToValidation();
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 min-h-[44px]"
+                  >
+                    <span className="truncate">{t.mindMap.validate}</span>
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

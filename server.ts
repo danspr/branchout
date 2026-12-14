@@ -242,30 +242,61 @@ function extractJsonObjectText(raw: string): string {
   return cleaned;
 }
 
+function extractOpenAiStreamText(raw: string): string {
+  const parts: string[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const parsed = JSON.parse(payload) as {
+        choices?: { delta?: { content?: string }; message?: { content?: string }; text?: string }[];
+      };
+      const choice = parsed?.choices?.[0];
+      if (typeof choice?.delta?.content === 'string') {
+        parts.push(choice.delta.content);
+      } else if (typeof choice?.message?.content === 'string') {
+        parts.push(choice.message.content);
+      } else if (typeof choice?.text === 'string') {
+        parts.push(choice.text);
+      }
+    } catch {
+      // ignore partial SSE chunks
+    }
+  }
+  return parts.join('');
+}
+
 async function callNineRouterChatCompletions(params: {
   baseUrl: string;
   apiKey: string;
   model: string;
   messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
   expectJson: boolean;
+  timeoutMs?: number;
 }): Promise<string> {
   const normalizedBase = normalizeNineRouterUrl(params.baseUrl);
   const endpoint = `${normalizedBase}/chat/completions`;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Accept: 'application/json',
   };
   if (params.apiKey.trim()) {
     headers.Authorization = `Bearer ${params.apiKey.trim()}`;
   }
 
+  const timeoutMs = params.timeoutMs ?? 90000;
+
   const sendReq = async (withResponseFormat: boolean) => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 90000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const body: Record<string, unknown> = {
         model: params.model,
         messages: params.messages,
         temperature: 0.4,
+        stream: false,
       };
       if (withResponseFormat) {
         body.response_format = { type: 'json_object' };
@@ -278,13 +309,18 @@ async function callNineRouterChatCompletions(params: {
       });
       const text = await res.text();
       return { ok: res.ok, status: res.status, text };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('NINE_ROUTER_TIMEOUT');
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
     }
   };
 
   let resp = await sendReq(params.expectJson);
-  if (!resp.ok && params.expectJson && resp.status === 400) {
+  if (!resp.ok && params.expectJson && (resp.status === 400 || resp.status === 422)) {
     // Fallback if a 9Router upstream model rejects response_format
     resp = await sendReq(false);
   }
@@ -301,8 +337,18 @@ async function callNineRouterChatCompletions(params: {
     throw new Error(errMsg);
   }
 
-  const data = JSON.parse(resp.text) as unknown;
-  return extractOpenAiMessageText(data);
+  const trimmed = resp.text.trim();
+  if (trimmed.startsWith('data:')) {
+    return extractOpenAiStreamText(trimmed);
+  }
+  try {
+    const data = JSON.parse(trimmed) as unknown;
+    return extractOpenAiMessageText(data);
+  } catch {
+    const sseFallback = extractOpenAiStreamText(trimmed);
+    if (sseFallback) return sseFallback;
+    throw new Error('9Router returned an invalid non-JSON response payload.');
+  }
 }
 
 async function generateStructuredJson<T>(params: {
@@ -411,6 +457,13 @@ function handleApiError(res: express.Response, err: unknown) {
     });
     return;
   }
+  if (msg === 'NINE_ROUTER_TIMEOUT') {
+    res.status(504).json({
+      error:
+        '9Router upstream timed out while waiting for a response. Try selecting another model or check your 9Router upstream provider.',
+    });
+    return;
+  }
   if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
     res.status(429).json({
       error: 'AI provider quota limit reached. Please try again shortly or check your API key quota.',
@@ -420,6 +473,12 @@ function handleApiError(res: express.Response, err: unknown) {
   if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
     res.status(403).json({
       error: 'AI provider API key was rejected. Ask the local administrator to verify the key in Settings.',
+    });
+    return;
+  }
+  if (msg.includes('NOT_FOUND') || /\b404\b/.test(msg)) {
+    res.status(502).json({
+      error: `Configured AI model or endpoint returned 404 (${msg}). Ask the local administrator to verify the model name and provider settings.`,
     });
     return;
   }
@@ -791,7 +850,7 @@ app.post('/api/admin/ai-settings/test', requireAuth, requireAdmin, async (req: A
       }
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
+      const timer = setTimeout(() => controller.abort(), 15000);
       let models: string[] = [];
       try {
         const resp = await fetch(`${baseUrl}/models`, {
@@ -815,9 +874,21 @@ app.post('/api/admin/ai-settings/test', requireAuth, requireAdmin, async (req: A
           : Array.isArray(json?.models)
             ? json.models
             : [];
-        models = list
-          .map((item) => (typeof item?.id === 'string' ? item.id.trim() : ''))
-          .filter(Boolean);
+        models = Array.from(
+          new Set(
+            list
+              .map((item) => (typeof item?.id === 'string' ? item.id.trim() : ''))
+              .filter(Boolean)
+          )
+        );
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          res.status(504).json({
+            error: `9Router /models timed out after 15s at ${baseUrl}. Check that 9Router is running and reachable.`,
+          });
+          return;
+        }
+        throw err;
       } finally {
         clearTimeout(timer);
       }
@@ -826,17 +897,30 @@ app.post('/api/admin/ai-settings/test', requireAuth, requireAdmin, async (req: A
         (typeof body.nineRouterModel === 'string' && body.nineRouterModel.trim()) ||
         saved.nineRouterModel;
 
+      let completionOk: boolean | undefined;
+      let completionError: string | undefined;
+      let sample: string | undefined;
+
       if (targetModel && body.verifyCompletion) {
-        await callNineRouterChatCompletions({
-          baseUrl,
-          apiKey,
-          model: targetModel,
-          messages: [
-            { role: 'system', content: 'Return JSON: {"ok":true}' },
-            { role: 'user', content: 'ping' },
-          ],
-          expectJson: true,
-        });
+        try {
+          const text = await callNineRouterChatCompletions({
+            baseUrl,
+            apiKey,
+            model: targetModel,
+            messages: [{ role: 'user', content: 'Reply with OK' }],
+            expectJson: false,
+            timeoutMs: 25000,
+          });
+          completionOk = true;
+          sample = (text || 'OK').slice(0, 60);
+        } catch (err) {
+          completionOk = false;
+          const rawErr = err instanceof Error ? err.message : String(err);
+          completionError =
+            rawErr === 'NINE_ROUTER_TIMEOUT'
+              ? `Model "${targetModel}" did not respond within 25s (upstream timeout).`
+              : rawErr;
+        }
       }
 
       res.json({
@@ -845,6 +929,9 @@ app.post('/api/admin/ai-settings/test', requireAuth, requireAdmin, async (req: A
         baseUrl,
         models,
         model: targetModel || models[0] || '',
+        ...(typeof completionOk === 'boolean' ? { completionOk } : {}),
+        ...(completionError ? { completionError } : {}),
+        ...(sample ? { sample } : {}),
       });
       return;
     }
@@ -1362,6 +1449,289 @@ Avoid duplicating existing nodes. Keep labels crisp (3-6 words) and details prac
   }
 });
 
+app.post('/api/ai/category-options', requireAuth, async (req, res) => {
+  try {
+    const { idea, founderProfile, selectedNode, allNodes, category, language } = req.body ?? {};
+    const validCategories = ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'];
+    if (!idea?.title || !selectedNode?.label || !validCategories.includes(category)) {
+      res.status(400).json({ error: 'Idea context, selected node, and a valid category are required.' });
+      return;
+    }
+
+    const existingLabels = Array.isArray(allNodes)
+      ? allNodes.map((n: { label: string; category: string }) => `- [${n.category}] ${n.label}`).join('\n')
+      : '';
+
+    const categoryGuidance: Record<string, string> = {
+      strategy: 'distinct strategic approaches, wedge offerings, or product positioning choices',
+      channel: 'concrete customer acquisition or distribution channels realistic for this founder',
+      monetization: 'practical pricing tiers, revenue models, or value-capture mechanisms',
+      risk: 'critical assumptions, failure points, or market/founder blind spots to mitigate',
+      pivot: 'bold yet grounded alternative business directions or target segments',
+      skill_leverage: 'unfair advantages directly leveraging the founder’s existing skills, experience, and passion',
+    };
+
+    const prompt = `You are a pragmatic venture strategist helping a founder explore targeted options on a business mind map.
+
+${formatLanguageDirective(language)}
+
+${formatFounderContext(founderProfile)}
+
+Business Idea: ${idea.title}
+Summary: ${idea.summary || ''}
+Target Market: ${idea.targetMarket || 'Unspecified'}
+
+Existing Mind Map Nodes (avoid duplicates):
+${existingLabels}
+
+Focused Node:
+Label: ${selectedNode.label}
+Category: ${selectedNode.category}
+Details: ${selectedNode.details || 'None'}
+
+Task:
+Generate 4 distinct, practical candidate options strictly in category "${category}" (${categoryGuidance[category]}), branching from "${selectedNode.label}".
+Keep labels crisp (3-6 words) and details actionable (1-2 sentences). Set "category" to "${category}" on every option.
+Also provide a 1-sentence strategicInsight explaining how these "${category}" options connect to the founder's profile and constraints.`;
+
+    const parsed = await generateStructuredJson<{
+      strategicInsight: string;
+      options: { label: string; details: string; category: string }[];
+    }>({
+      prompt,
+      thinkingLevel: ThinkingLevel.LOW,
+      schemaDescription: `{
+  "strategicInsight": "string",
+  "options": [{ "label": "string", "details": "string", "category": "${category}" }]
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          strategicInsight: { type: Type.STRING },
+          options: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                label: { type: Type.STRING },
+                details: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
+                },
+              },
+              required: ['label', 'details', 'category'],
+            },
+          },
+        },
+        required: ['strategicInsight', 'options'],
+      },
+      fallback: { strategicInsight: '', options: [] },
+    });
+
+    res.json({
+      strategicInsight: parsed.strategicInsight || '',
+      options: Array.isArray(parsed.options)
+        ? parsed.options.slice(0, 6).map((opt) => ({
+            label: opt.label,
+            details: opt.details,
+            category,
+          }))
+        : [],
+    });
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.post('/api/ai/apply-pivot', requireAuth, async (req, res) => {
+  try {
+    const {
+      idea,
+      founderProfile,
+      nodes,
+      requiredSkills,
+      questions,
+      validationReport,
+      pivotDirection,
+      language,
+    } = req.body ?? {};
+
+    if (!idea?.title || typeof pivotDirection !== 'string' || !pivotDirection.trim()) {
+      res.status(400).json({ error: 'Idea context and pivot direction are required.' });
+      return;
+    }
+
+    const mapSummary = Array.isArray(nodes)
+      ? nodes
+          .slice(0, 20)
+          .map((n: { label: string; category: string; details?: string }) => `- [${n.category}] ${n.label}: ${n.details || ''}`)
+          .join('\n')
+      : '';
+
+    const qaSummary = Array.isArray(questions)
+      ? questions
+          .slice(0, 10)
+          .map((q: { question: string; answer?: string }) => `Q: ${q.question}\nA: ${q.answer || '(unanswered)'}`)
+          .join('\n')
+      : '';
+
+    const reportContext = validationReport
+      ? `Prior Validation Verdict: ${validationReport.verdict} (${validationReport.overallScore}/100)\nSummary: ${validationReport.executiveSummary || ''}`
+      : 'No prior validation report.';
+
+    const prompt = `You are a sharp venture architect helping a founder execute a strategic pivot so the business fits their skills, constraints, and market reality.
+
+${formatLanguageDirective(language)}
+
+${formatFounderContext(founderProfile)}
+
+Original Business Idea:
+Title: ${idea.title}
+Summary: ${idea.summary || ''}
+Target Market: ${idea.targetMarket || 'Unspecified'}
+
+Original Mind Map:
+${mapSummary || 'Root idea only'}
+
+Original Required Skills:
+${formatRequiredSkillsContext(requiredSkills)}
+
+Original Validation Q&A:
+${qaSummary || 'None'}
+
+${reportContext}
+
+Chosen Pivot Direction:
+"${pivotDirection.trim().slice(0, 1200)}"
+
+Generate a complete, cohesive pivoted venture blueprint:
+1. title: clear, compelling pivoted business title
+2. summary: concise 2-3 sentence summary of the pivoted model
+3. targetMarket: specific refined customer segment
+4. pivotRationale: 1-2 sentences explaining why this pivot improves founder-market fit and viability
+5. nodes: 6 initial mind map branches covering skill_leverage, strategy, channel, monetization, risk, and pivot (crisp 3-6 word labels, 1-2 sentence details)
+6. requiredSkills: 6 essential skills needed for this pivoted idea (category: Technical|Sales & Growth|Operations|Domain & Compliance|Finance & Strategy; importance: Critical|Important|Nice to Have; whyNeeded; matchedWithProfile boolean)
+7. questions: 5 tailored validation questions for the pivoted concept (category: skill_fit|market|execution|unit_economics|risk; rationale; 3 suggestedOptions).`;
+
+    const parsed = await generateStructuredJson<{
+      title: string;
+      summary: string;
+      targetMarket: string;
+      pivotRationale: string;
+      nodes: { label: string; details: string; category: string }[];
+      requiredSkills: {
+        skill: string;
+        category: string;
+        importance: string;
+        whyNeeded: string;
+        matchedWithProfile: boolean;
+      }[];
+      questions: {
+        question: string;
+        rationale: string;
+        category: string;
+        suggestedOptions: string[];
+      }[];
+    }>({
+      prompt,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+      schemaDescription: `{
+  "title": "string",
+  "summary": "string",
+  "targetMarket": "string",
+  "pivotRationale": "string",
+  "nodes": [{ "label": "string", "details": "string", "category": "strategy|channel|monetization|risk|pivot|skill_leverage" }],
+  "requiredSkills": [{ "skill": "string", "category": "Technical|Sales & Growth|Operations|Domain & Compliance|Finance & Strategy", "importance": "Critical|Important|Nice to Have", "whyNeeded": "string", "matchedWithProfile": true }],
+  "questions": [{ "question": "string", "rationale": "string", "category": "skill_fit|market|execution|unit_economics|risk", "suggestedOptions": ["string"] }]
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          summary: { type: Type.STRING },
+          targetMarket: { type: Type.STRING },
+          pivotRationale: { type: Type.STRING },
+          nodes: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                label: { type: Type.STRING },
+                details: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
+                },
+              },
+              required: ['label', 'details', 'category'],
+            },
+          },
+          requiredSkills: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                skill: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: [
+                    'Technical',
+                    'Sales & Growth',
+                    'Operations',
+                    'Domain & Compliance',
+                    'Finance & Strategy',
+                  ],
+                },
+                importance: {
+                  type: Type.STRING,
+                  enum: ['Critical', 'Important', 'Nice to Have'],
+                },
+                whyNeeded: { type: Type.STRING },
+                matchedWithProfile: { type: Type.BOOLEAN },
+              },
+              required: ['skill', 'category', 'importance', 'whyNeeded', 'matchedWithProfile'],
+            },
+          },
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question: { type: Type.STRING },
+                rationale: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: ['skill_fit', 'market', 'execution', 'unit_economics', 'risk'],
+                },
+                suggestedOptions: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+              },
+              required: ['question', 'rationale', 'category', 'suggestedOptions'],
+            },
+          },
+        },
+        required: ['title', 'summary', 'targetMarket', 'pivotRationale', 'nodes', 'requiredSkills', 'questions'],
+      },
+      fallback: {
+        title: `${idea.title} (Pivot)`,
+        summary: idea.summary || pivotDirection.trim(),
+        targetMarket: idea.targetMarket || '',
+        pivotRationale: pivotDirection.trim(),
+        nodes: [],
+        requiredSkills: [],
+        questions: [],
+      },
+    });
+
+    res.json(parsed);
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
 app.post('/api/ai/generate-questions', requireAuth, async (req, res) => {
   try {
     const { idea, founderProfile, nodes, requiredSkills, existingQuestions, language } = req.body ?? {};
@@ -1810,6 +2180,10 @@ Also suggest 1-3 concrete Mind Map branches ("suggestedBranches") that the user 
   } catch (err) {
     handleApiError(res, err);
   }
+});
+
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
 });
 
 async function startServer() {

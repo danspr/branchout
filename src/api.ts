@@ -202,6 +202,8 @@ export async function testAdminAiSettings(params: {
   models?: string[];
   model?: string;
   sample?: string;
+  completionOk?: boolean;
+  completionError?: string;
 }> {
   return requestJson('/api/admin/ai-settings/test', {
     method: 'POST',
