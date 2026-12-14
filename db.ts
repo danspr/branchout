@@ -3,11 +3,45 @@ import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 
+export type UserRole = 'admin' | 'user';
+
 export interface StoredUser {
   id: string;
-  email: string;
+  username: string;
   name: string;
+  role: UserRole;
   createdAt: string;
+}
+
+export interface StoredAdminUserSummary extends StoredUser {
+  profileCount: number;
+  ideaCount: number;
+}
+
+export type AiProviderMode = 'gemini' | '9router';
+
+export interface StoredAiSystemConfig {
+  provider: AiProviderMode;
+  geminiApiKey: string;
+  geminiModel: string;
+  nineRouterBaseUrl: string;
+  nineRouterApiKey: string;
+  nineRouterModel: string;
+  updatedAt: string;
+}
+
+export interface MaskedAiSystemConfig {
+  provider: AiProviderMode;
+  geminiModel: string;
+  hasDbGeminiApiKey: boolean;
+  hasEnvGeminiApiKey: boolean;
+  geminiApiKeyPreview: string;
+  nineRouterBaseUrl: string;
+  nineRouterModel: string;
+  hasDbNineRouterApiKey: boolean;
+  hasEnvNineRouterApiKey: boolean;
+  nineRouterApiKeyPreview: string;
+  updatedAt: string;
 }
 
 export interface StoredFounderProfile {
@@ -67,7 +101,7 @@ export const DEFAULT_APP_PREFERENCES: StoredAppPreferences = {
   compactHistoryCards: false,
 };
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 5;
 
 const rawDbPath = (process.env.DATABASE_PATH || process.env.database_path || '').trim();
 const DEFAULT_DB_PATH = path.resolve(process.cwd(), 'data', 'branchout.db');
@@ -112,9 +146,11 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
-    email TEXT NOT NULL UNIQUE,
+    username TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
     password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
     created_at TEXT NOT NULL
   );
 
@@ -124,6 +160,12 @@ db.exec(`
     expires_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS system_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
   );
 `);
 
@@ -139,8 +181,95 @@ function tableExists(tableName: string): boolean {
   return Boolean(row);
 }
 
+function deriveCleanUsername(rawSource: string, taken: Set<string>): string {
+  const localPart = rawSource.includes('@') ? rawSource.split('@')[0] : rawSource;
+  let base = localPart
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/^[_.-]+|[_.-]+$/g, '')
+    .slice(0, 32);
+  if (base.length < 2) {
+    base = 'user';
+  }
+  let candidate = base;
+  let suffix = 2;
+  while (taken.has(candidate)) {
+    candidate = `${base.slice(0, 28)}_${suffix}`;
+    suffix += 1;
+  }
+  taken.add(candidate);
+  return candidate;
+}
+
 // Migrate or initialize user-scoped tables cleanly
 function initUserScopedTables() {
+  if (!tableHasColumn('users', 'role')) {
+    db.exec(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';`);
+  }
+
+  if (!tableHasColumn('users', 'username')) {
+    const existingRows = db
+      .prepare(`SELECT id, email, name, password_hash, role, created_at FROM users ORDER BY created_at ASC`)
+      .all() as {
+      id: string;
+      email: string;
+      name: string;
+      password_hash: string;
+      role: string;
+      created_at: string;
+    }[];
+
+    const taken = new Set<string>();
+    const migrated = existingRows.map((row) => ({
+      ...row,
+      username: deriveCleanUsername(row.email || row.name || row.id, taken),
+    }));
+
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(`
+        CREATE TABLE users_v5 (
+          id TEXT PRIMARY KEY,
+          username TEXT NOT NULL UNIQUE,
+          email TEXT NOT NULL DEFAULT '',
+          name TEXT NOT NULL,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'user',
+          created_at TEXT NOT NULL
+        );
+      `);
+      const insertStmt = db.prepare(
+        `INSERT INTO users_v5 (id, username, email, name, password_hash, role, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const row of migrated) {
+        insertStmt.run(
+          row.id,
+          row.username,
+          row.email || '',
+          row.name,
+          row.password_hash,
+          row.role || 'user',
+          row.created_at
+        );
+      }
+      db.exec(`DROP TABLE users;`);
+      db.exec(`ALTER TABLE users_v5 RENAME TO users;`);
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
   // 1. Legacy single founder_profile table (kept for migration compatibility)
   if (!tableExists('founder_profile')) {
     db.exec(`
@@ -342,13 +471,30 @@ export function countUsersInDb(): number {
   return Number(row?.cnt || 0);
 }
 
+export function countAdminsInDb(): number {
+  const row = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'`)
+    .get() as { cnt: number };
+  return Number(row?.cnt || 0);
+}
+
+function normalizeUserRole(raw: unknown): UserRole {
+  return raw === 'admin' ? 'admin' : 'user';
+}
+
+export function isValidUsername(raw: string): boolean {
+  return /^[a-z0-9._-]{2,40}$/.test(raw.trim().toLowerCase());
+}
+
 export function createUserInDb(params: {
-  email: string;
+  username: string;
   name: string;
   password: string;
+  role?: UserRole;
 }): StoredUser {
-  const normalizedEmail = params.email.trim().toLowerCase();
+  const normalizedUsername = params.username.trim().toLowerCase();
   const cleanName = params.name.trim().slice(0, 100);
+  const role: UserRole = normalizeUserRole(params.role);
   const id = `usr_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
   const now = new Date().toISOString();
   const passwordHash = hashPassword(params.password);
@@ -356,9 +502,9 @@ export function createUserInDb(params: {
   const isFirstUser = countUsersInDb() === 0;
 
   db.prepare(
-    `INSERT INTO users (id, email, name, password_hash, created_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(id, normalizedEmail, cleanName, passwordHash, now);
+    `INSERT INTO users (id, username, email, name, password_hash, role, created_at)
+     VALUES (?, ?, '', ?, ?, ?, ?)`
+  ).run(id, normalizedUsername, cleanName, passwordHash, role, now);
 
   // Claim any pre-auth legacy rows for the very first registered user
   if (isFirstUser) {
@@ -366,17 +512,113 @@ export function createUserInDb(params: {
     db.prepare(`UPDATE ideas SET user_id = ? WHERE user_id = ''`).run(id);
   }
 
-  return { id, email: normalizedEmail, name: cleanName, createdAt: now };
+  return { id, username: normalizedUsername, name: cleanName, role, createdAt: now };
 }
 
-export function authenticateUserInDb(email: string, password: string): StoredUser | null {
-  const normalizedEmail = email.trim().toLowerCase();
+export function bootstrapFirstAdminInDb(params: {
+  username: string;
+  name: string;
+  password: string;
+}): StoredUser {
+  const normalizedUsername = params.username.trim().toLowerCase();
+  const cleanName = params.name.trim().slice(0, 100);
+  const id = `usr_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  const passwordHash = hashPassword(params.password);
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const adminCntRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'`)
+      .get() as { cnt: number };
+    if (Number(adminCntRow?.cnt || 0) > 0) {
+      throw new Error('ADMIN_ALREADY_EXISTS');
+    }
+
+    const existingUsername = db
+      .prepare(`SELECT id FROM users WHERE username = ?`)
+      .get(normalizedUsername) as { id: string } | undefined;
+    if (existingUsername) {
+      throw new Error('USERNAME_ALREADY_EXISTS');
+    }
+
+    const totalUsersRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM users`)
+      .get() as { cnt: number };
+    const isFirstUser = Number(totalUsersRow?.cnt || 0) === 0;
+
+    db.prepare(
+      `INSERT INTO users (id, username, email, name, password_hash, role, created_at)
+       VALUES (?, ?, '', ?, ?, 'admin', ?)`
+    ).run(id, normalizedUsername, cleanName, passwordHash, now);
+
+    if (isFirstUser) {
+      db.prepare(`UPDATE founder_profile SET user_id = ? WHERE user_id = ''`).run(id);
+      db.prepare(`UPDATE ideas SET user_id = ? WHERE user_id = ''`).run(id);
+    }
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback errors
+    }
+    throw err;
+  }
+
+  return { id, username: normalizedUsername, name: cleanName, role: 'admin', createdAt: now };
+}
+
+export function ensureEnvLocalAdmin(): void {
+  const rawEnvUsername =
+    (process.env.LOCAL_ADMIN_USERNAME || '').trim() ||
+    (process.env.LOCAL_ADMIN_EMAIL || '').trim().split('@')[0] ||
+    '';
+  const envUsername = rawEnvUsername
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .slice(0, 40);
+  const envPassword = process.env.LOCAL_ADMIN_PASSWORD || '';
+  const envName = (process.env.LOCAL_ADMIN_NAME || 'Local Admin').trim().slice(0, 100) || 'Local Admin';
+  if (!envUsername || !isValidUsername(envUsername) || envPassword.length < 6) return;
+
+  const existing = db
+    .prepare(`SELECT id, role FROM users WHERE username = ?`)
+    .get(envUsername) as { id: string; role: string } | undefined;
+
+  const passwordHash = hashPassword(envPassword);
+  if (existing) {
+    db.prepare(`UPDATE users SET role = 'admin', password_hash = ?, name = ? WHERE id = ?`).run(
+      passwordHash,
+      envName,
+      existing.id
+    );
+  } else {
+    const id = `usr_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const now = new Date().toISOString();
+    const isFirstUser = countUsersInDb() === 0;
+    db.prepare(
+      `INSERT INTO users (id, username, email, name, password_hash, role, created_at)
+       VALUES (?, ?, '', ?, ?, 'admin', ?)`
+    ).run(id, envUsername, envName, passwordHash, now);
+    if (isFirstUser) {
+      db.prepare(`UPDATE founder_profile SET user_id = ? WHERE user_id = ''`).run(id);
+      db.prepare(`UPDATE ideas SET user_id = ? WHERE user_id = ''`).run(id);
+    }
+  }
+}
+
+ensureEnvLocalAdmin();
+
+export function authenticateUserInDb(username: string, password: string): StoredUser | null {
+  const normalizedUsername = username.trim().toLowerCase();
   const row = db
     .prepare(
-      `SELECT id, email, name, password_hash, created_at FROM users WHERE email = ?`
+      `SELECT id, username, name, password_hash, role, created_at FROM users WHERE username = ?`
     )
-    .get(normalizedEmail) as
-    | { id: string; email: string; name: string; password_hash: string; created_at: string }
+    .get(normalizedUsername) as
+    | { id: string; username: string; name: string; password_hash: string; role: string; created_at: string }
     | undefined;
 
   if (!row) return null;
@@ -384,27 +626,152 @@ export function authenticateUserInDb(email: string, password: string): StoredUse
 
   return {
     id: row.id,
-    email: row.email,
+    username: row.username,
     name: row.name,
+    role: normalizeUserRole(row.role),
     createdAt: row.created_at,
   };
 }
 
-export function getUserByEmailInDb(email: string): StoredUser | null {
-  const normalizedEmail = email.trim().toLowerCase();
+export function getUserByUsernameInDb(username: string): StoredUser | null {
+  const normalizedUsername = username.trim().toLowerCase();
   const row = db
-    .prepare(`SELECT id, email, name, created_at FROM users WHERE email = ?`)
-    .get(normalizedEmail) as
-    | { id: string; email: string; name: string; created_at: string }
+    .prepare(`SELECT id, username, name, role, created_at FROM users WHERE username = ?`)
+    .get(normalizedUsername) as
+    | { id: string; username: string; name: string; role: string; created_at: string }
     | undefined;
 
   if (!row) return null;
   return {
     id: row.id,
-    email: row.email,
+    username: row.username,
     name: row.name,
+    role: normalizeUserRole(row.role),
     createdAt: row.created_at,
   };
+}
+
+export function listAllUsersForAdmin(): StoredAdminUserSummary[] {
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.username, u.name, u.role, u.created_at,
+              (SELECT COUNT(*) FROM founder_profiles fp WHERE fp.user_id = u.id) AS profile_count,
+              (SELECT COUNT(*) FROM ideas i WHERE i.user_id = u.id) AS idea_count
+       FROM users u
+       ORDER BY CASE WHEN u.role = 'admin' THEN 0 ELSE 1 END, u.created_at ASC`
+    )
+    .all() as {
+    id: string;
+    username: string;
+    name: string;
+    role: string;
+    created_at: string;
+    profile_count: number;
+    idea_count: number;
+  }[];
+
+  return rows.map((row) => ({
+    id: row.id,
+    username: row.username,
+    name: row.name,
+    role: normalizeUserRole(row.role),
+    createdAt: row.created_at,
+    profileCount: Number(row.profile_count || 0),
+    ideaCount: Number(row.idea_count || 0),
+  }));
+}
+
+export function updateUserByAdmin(params: {
+  userId: string;
+  actorUserId: string;
+  name?: string;
+  role?: UserRole;
+  password?: string;
+}): StoredUser {
+  const target = db
+    .prepare(`SELECT id, username, name, role, created_at FROM users WHERE id = ?`)
+    .get(params.userId) as
+    | { id: string; username: string; name: string; role: string; created_at: string }
+    | undefined;
+
+  if (!target) {
+    throw new Error('USER_NOT_FOUND');
+  }
+
+  const currentRole = normalizeUserRole(target.role);
+  const nextRole = params.role ? normalizeUserRole(params.role) : currentRole;
+  const nextName =
+    typeof params.name === 'string' && params.name.trim().length >= 2
+      ? params.name.trim().slice(0, 100)
+      : target.name;
+
+  if (currentRole === 'admin' && nextRole !== 'admin') {
+    if (params.userId === params.actorUserId) {
+      throw new Error('CANNOT_DEMOTE_SELF');
+    }
+    if (countAdminsInDb() <= 1) {
+      throw new Error('CANNOT_DEMOTE_LAST_ADMIN');
+    }
+  }
+
+  db.prepare(`UPDATE users SET name = ?, role = ? WHERE id = ?`).run(
+    nextName,
+    nextRole,
+    params.userId
+  );
+
+  if (typeof params.password === 'string' && params.password.length > 0) {
+    const passwordHash = hashPassword(params.password);
+    db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(
+      passwordHash,
+      params.userId
+    );
+    if (params.userId !== params.actorUserId) {
+      db.prepare(`DELETE FROM sessions WHERE user_id = ?`).run(params.userId);
+    }
+  }
+
+  return {
+    id: target.id,
+    username: target.username,
+    name: nextName,
+    role: nextRole,
+    createdAt: target.created_at,
+  };
+}
+
+export function deleteUserByAdmin(params: {
+  userId: string;
+  actorUserId: string;
+}): void {
+  if (params.userId === params.actorUserId) {
+    throw new Error('CANNOT_DELETE_SELF');
+  }
+  const target = db
+    .prepare(`SELECT id, role FROM users WHERE id = ?`)
+    .get(params.userId) as { id: string; role: string } | undefined;
+
+  if (!target) {
+    throw new Error('USER_NOT_FOUND');
+  }
+  if (normalizeUserRole(target.role) === 'admin' && countAdminsInDb() <= 1) {
+    throw new Error('CANNOT_DELETE_LAST_ADMIN');
+  }
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare(`DELETE FROM ideas WHERE user_id = ?`).run(params.userId);
+    db.prepare(`DELETE FROM app_state WHERE user_id = ?`).run(params.userId);
+    db.prepare(`DELETE FROM users WHERE id = ?`).run(params.userId);
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // ignore rollback error
+    }
+    throw err;
+  }
 }
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -429,13 +796,13 @@ export function getUserBySessionToken(rawToken: string): StoredUser | null {
   const tokenHash = hashSessionToken(rawToken);
   const row = db
     .prepare(
-      `SELECT u.id, u.email, u.name, u.created_at, s.expires_at
+      `SELECT u.id, u.username, u.name, u.role, u.created_at, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
     )
     .get(tokenHash) as
-    | { id: string; email: string; name: string; created_at: string; expires_at: string }
+    | { id: string; username: string; name: string; role: string; created_at: string; expires_at: string }
     | undefined;
 
   if (!row) return null;
@@ -452,8 +819,9 @@ export function getUserBySessionToken(rawToken: string): StoredUser | null {
 
   return {
     id: row.id,
-    email: row.email,
+    username: row.username,
     name: row.name,
+    role: normalizeUserRole(row.role),
     createdAt: row.created_at,
   };
 }
@@ -901,7 +1269,7 @@ export interface WorkspaceSyncBundle {
   schemaVersion: number;
   exportedAt: string;
   user: {
-    email: string;
+    username: string;
     name: string;
   };
   founderProfiles: StoredNamedFounderProfile[];
@@ -912,7 +1280,7 @@ export interface WorkspaceSyncBundle {
 
 export function exportUserWorkspaceBundle(
   userId: string,
-  user: Pick<StoredUser, 'email' | 'name'>
+  user: Pick<StoredUser, 'username' | 'name'>
 ): WorkspaceSyncBundle {
   syncDatabase();
   const founderProfiles = getFounderProfilesFromDb(userId);
@@ -925,7 +1293,7 @@ export function exportUserWorkspaceBundle(
     schemaVersion: SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
     user: {
-      email: user.email,
+      username: user.username,
       name: user.name,
     },
     founderProfiles,
@@ -1172,3 +1540,159 @@ export function importUserWorkspaceBundle(
     activeIdeaId,
   };
 }
+
+// ==================== Global AI Provider & 9Router System Configuration ====================
+
+const AI_CONFIG_SETTING_KEY = 'ai_system_config';
+
+function maskSecret(secret: string): string {
+  const trimmed = secret.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 8) return '••••••••';
+  return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
+}
+
+export function getDefaultAiSystemConfig(): StoredAiSystemConfig {
+  return {
+    provider: 'gemini',
+    geminiApiKey: '',
+    geminiModel: 'gemini-4-hydrogen',
+    nineRouterBaseUrl: (process.env.NINE_ROUTER_BASE_URL || 'http://localhost:20128/v1').trim(),
+    nineRouterApiKey: '',
+    nineRouterModel: (process.env.NINE_ROUTER_MODEL || '').trim(),
+    updatedAt: '',
+  };
+}
+
+export function getAiSystemConfigFromDb(): StoredAiSystemConfig {
+  const defaults = getDefaultAiSystemConfig();
+  const row = db
+    .prepare(`SELECT value, updated_at FROM system_settings WHERE key = ?`)
+    .get(AI_CONFIG_SETTING_KEY) as { value: string; updated_at: string } | undefined;
+
+  if (!row) return defaults;
+  const parsed = safeJsonParse<Partial<StoredAiSystemConfig>>(row.value, {});
+  return {
+    provider: parsed.provider === '9router' ? '9router' : 'gemini',
+    geminiApiKey: typeof parsed.geminiApiKey === 'string' ? parsed.geminiApiKey.trim() : '',
+    geminiModel:
+      typeof parsed.geminiModel === 'string' && parsed.geminiModel.trim()
+        ? parsed.geminiModel.trim()
+        : defaults.geminiModel,
+    nineRouterBaseUrl:
+      typeof parsed.nineRouterBaseUrl === 'string' && parsed.nineRouterBaseUrl.trim()
+        ? parsed.nineRouterBaseUrl.trim()
+        : defaults.nineRouterBaseUrl,
+    nineRouterApiKey:
+      typeof parsed.nineRouterApiKey === 'string' ? parsed.nineRouterApiKey.trim() : '',
+    nineRouterModel:
+      typeof parsed.nineRouterModel === 'string' ? parsed.nineRouterModel.trim() : defaults.nineRouterModel,
+    updatedAt: row.updated_at || parsed.updatedAt || '',
+  };
+}
+
+export function getMaskedAiSystemConfig(): MaskedAiSystemConfig {
+  const cfg = getAiSystemConfigFromDb();
+  const envGemini = (process.env.GEMINI_API_KEY || '').trim();
+  const hasEnvGeminiApiKey = Boolean(envGemini && envGemini !== 'MY_GEMINI_API_KEY');
+  const envNineRouter = (process.env.NINE_ROUTER_API_KEY || '').trim();
+  const hasEnvNineRouterApiKey = Boolean(envNineRouter);
+
+  const effectiveGemini = cfg.geminiApiKey || (hasEnvGeminiApiKey ? envGemini : '');
+  const effectiveNineRouter = cfg.nineRouterApiKey || envNineRouter;
+
+  return {
+    provider: cfg.provider,
+    geminiModel: cfg.geminiModel,
+    hasDbGeminiApiKey: Boolean(cfg.geminiApiKey),
+    hasEnvGeminiApiKey,
+    geminiApiKeyPreview: maskSecret(effectiveGemini),
+    nineRouterBaseUrl: cfg.nineRouterBaseUrl,
+    nineRouterModel: cfg.nineRouterModel,
+    hasDbNineRouterApiKey: Boolean(cfg.nineRouterApiKey),
+    hasEnvNineRouterApiKey,
+    nineRouterApiKeyPreview: maskSecret(effectiveNineRouter),
+    updatedAt: cfg.updatedAt,
+  };
+}
+
+export function getPublicAiStatus(): {
+  provider: AiProviderMode;
+  model: string;
+  configured: boolean;
+} {
+  const cfg = getAiSystemConfigFromDb();
+  if (cfg.provider === '9router') {
+    return {
+      provider: '9router',
+      model: cfg.nineRouterModel || '9Router Default',
+      configured: Boolean(cfg.nineRouterBaseUrl && cfg.nineRouterModel),
+    };
+  }
+  const envGemini = (process.env.GEMINI_API_KEY || '').trim();
+  const effectiveKey = cfg.geminiApiKey || (envGemini !== 'MY_GEMINI_API_KEY' ? envGemini : '');
+  return {
+    provider: 'gemini',
+    model: cfg.geminiModel || 'gemini-4-hydrogen',
+    configured: Boolean(effectiveKey),
+  };
+}
+
+export function saveAiSystemConfigToDb(patch: {
+  provider?: AiProviderMode;
+  geminiApiKey?: string;
+  clearGeminiApiKey?: boolean;
+  geminiModel?: string;
+  nineRouterBaseUrl?: string;
+  nineRouterApiKey?: string;
+  clearNineRouterApiKey?: boolean;
+  nineRouterModel?: string;
+}): MaskedAiSystemConfig {
+  const current = getAiSystemConfigFromDb();
+  const now = new Date().toISOString();
+
+  let nextGeminiKey = current.geminiApiKey;
+  if (patch.clearGeminiApiKey) {
+    nextGeminiKey = '';
+  } else if (typeof patch.geminiApiKey === 'string' && patch.geminiApiKey.trim()) {
+    nextGeminiKey = patch.geminiApiKey.trim().slice(0, 500);
+  }
+
+  let nextNineRouterKey = current.nineRouterApiKey;
+  if (patch.clearNineRouterApiKey) {
+    nextNineRouterKey = '';
+  } else if (typeof patch.nineRouterApiKey === 'string' && patch.nineRouterApiKey.trim()) {
+    nextNineRouterKey = patch.nineRouterApiKey.trim().slice(0, 500);
+  }
+
+  const nextConfig: StoredAiSystemConfig = {
+    provider: patch.provider === '9router' ? '9router' : patch.provider === 'gemini' ? 'gemini' : current.provider,
+    geminiApiKey: nextGeminiKey,
+    geminiModel:
+      typeof patch.geminiModel === 'string' && patch.geminiModel.trim()
+        ? patch.geminiModel.trim().slice(0, 120)
+        : current.geminiModel,
+    nineRouterBaseUrl:
+      typeof patch.nineRouterBaseUrl === 'string' && patch.nineRouterBaseUrl.trim()
+        ? patch.nineRouterBaseUrl.trim().slice(0, 300)
+        : current.nineRouterBaseUrl,
+    nineRouterApiKey: nextNineRouterKey,
+    nineRouterModel:
+      typeof patch.nineRouterModel === 'string'
+        ? patch.nineRouterModel.trim().slice(0, 160)
+        : current.nineRouterModel,
+    updatedAt: now,
+  };
+
+  db.prepare(
+    `INSERT INTO system_settings (key, value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_at = excluded.updated_at`
+  ).run(AI_CONFIG_SETTING_KEY, JSON.stringify(nextConfig), now);
+
+  syncDatabase();
+  return getMaskedAiSystemConfig();
+}
+

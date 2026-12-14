@@ -6,22 +6,24 @@
 
 ## Key Features
 
-- **User Accounts & SQLite Persistence**: Every account has its own private workspace stored in `data/branchout.db`.
+- **Local Admin & User Access Control**: Public self-registration is disabled. Create your initial Local Administrator account using a **username & password** on first launch (or via `LOCAL_ADMIN_USERNAME` / `LOCAL_ADMIN_PASSWORD` in `.env`), then manage users, roles, passwords, AI API keys, and **9Router** integration from **Application Settings**.
+- **Flexible AI Provider (Gemini Direct or 9Router)**: Choose between direct Google Gemini models (`GEMINI_API_KEY`) or an OpenAI-compatible **9Router** endpoint (`http://localhost:20128/v1`) configured exclusively by the Local Admin.
 - **Profile Builder (Multiple Personas)**: Create multiple detailed founder profiles (skills, experience, passion, time & budget constraints) for different roles or domains.
 - **Flexible Profile Selection per Idea**: When creating or reviewing an idea, select a specific profile, pick multiple profiles, or click **Select All** to combine every profile you have built.
-- **Interactive Mind Map + Mobile Branch List**: Drag, pan, zoom, manually branch nodes, or use Gemini AI prompts (`Auto-Map`, `Expand`, `Use My Skills`, `Pivot Angle`, `Stress Test`, or custom prompts).
+- **Interactive Mind Map + Mobile Branch List**: Drag, pan, zoom, manually branch nodes, or use AI prompts (`Auto-Map`, `Expand`, `Use My Skills`, `Pivot Angle`, `Stress Test`, or custom prompts).
 - **Required Skillset Checklist**: Automatically generates the exact skills needed to run each idea and lets you mark which skills you have completed (`Done` / `Not Done`).
-- **Gemini AI Strategist Chat**: Chat directly with Gemini AI inside any idea to ask questions, explore pivots, and add AI-suggested branches straight onto your Mind Map.
+- **AI Strategist Chat**: Chat directly with the AI strategist inside any idea to ask questions, explore pivots, and add AI-suggested branches straight onto your Mind Map.
 - **Validation Q&A & Verdict Report**: Answer targeted validation questions and compile a structured report (*Works*, *Needs Pivot*, or *Does Not Work*) combining market viability with your active founder profile and skillset readiness.
 - **Business Lean Canvas**: Generate, refine with AI, edit inline, and copy a 9-block Lean Canvas as Markdown.
-- **Application Settings & Database Sync**: Separate settings view for AI defaults, mobile Mind Map start view, history card density, PWA installation, and **Database Sync & Backup** (checkpoint SQLite WAL to disk, export `.json` snapshots, timestamp-based file merge sync, and full workspace restore).
+- **Application Settings & Database Sync**: Separate settings view for Local Admin user/AI management, AI defaults, mobile Mind Map start view, history card density, PWA installation, and **Database Sync & Backup** (checkpoint SQLite WAL to disk, export `.json` snapshots, timestamp-based file merge sync, and full workspace restore).
 
 ---
 
 ## How to Use BranchOut
 
-1. **Create an Account or Sign In**
-   - Open the app and register with your name, email, and password (minimum 6 characters).
+1. **Set Up Local Admin & Sign In**
+   - On first run, create the **Local Admin** username and password on the setup screen (or configure `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD`, and `LOCAL_ADMIN_NAME` in `.env`).
+   - Once configured, self-registration is locked; users sign in with their **username and password**, and the Local Admin can add or manage user accounts and configure Gemini API keys or **9Router** under **Application Settings**.
 2. **Build Your Founder Profile(s)**
    - Open **Profile Builder** from the top navigation bar (or **Profiles** on mobile).
    - Add one or more profiles detailing your **Core Skills**, **Industry Experience**, **Passion**, and **Time/Budget Constraints**.
@@ -30,10 +32,10 @@
    - Enter the concept title, problem/solution summary, and optional target market.
    - Choose a specific Founder Profile or click **Select All** to combine all of your profiles.
    - Keep **Auto-map strategies & required skills with Gemini** checked to bootstrap your Mind Map and Required Skillset automatically.
-4. **Brainstorm & Interact with Gemini AI**
+4. **Brainstorm & Interact with AI**
    - From **Home**, click any saved idea to enter its detail workspace (left-side menu on desktop, bottom bar on mobile):
-     - **Mind Map**: Select any node to edit details, drag positions, or run Gemini AI brainstorm actions.
-     - **Gemini AI**: Chat directly with Gemini AI Strategist and click **Add to Map** on suggested strategy branches.
+     - **Mind Map**: Select any node to edit details, drag positions, or run AI brainstorm actions.
+     - **Gemini AI**: Chat directly with the AI Strategist and click **Add to Map** on suggested strategy branches.
      - **Validation**: Mark required skills as **Done** or **Not Done**, generate and answer AI validation questions, and compile your **Validation Report**.
      - **Lean Canvas**: Generate and refine your 9-block business model, or copy it as Markdown.
 5. **Track Idea History & Preferences**

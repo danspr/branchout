@@ -2,12 +2,43 @@ export type TopView = 'home' | 'idea' | 'profiles' | 'settings';
 export type IdeaDetailTab = 'mindmap' | 'validation' | 'canvas' | 'chat';
 export type ActiveTab = TopView | IdeaDetailTab;
 
+export type UserRole = 'admin' | 'user';
+
 export interface AuthUser {
   id: string;
-  email: string;
+  username: string;
   name: string;
+  role: UserRole;
   createdAt: string;
 }
+
+export interface AdminUserSummary extends AuthUser {
+  profileCount: number;
+  ideaCount: number;
+}
+
+export type AiProviderMode = 'gemini' | '9router';
+
+export interface MaskedAiSystemConfig {
+  provider: AiProviderMode;
+  geminiModel: string;
+  hasDbGeminiApiKey: boolean;
+  hasEnvGeminiApiKey: boolean;
+  geminiApiKeyPreview: string;
+  nineRouterBaseUrl: string;
+  nineRouterModel: string;
+  hasDbNineRouterApiKey: boolean;
+  hasEnvNineRouterApiKey: boolean;
+  nineRouterApiKeyPreview: string;
+  updatedAt: string;
+}
+
+export interface PublicAiStatus {
+  provider: AiProviderMode;
+  model: string;
+  configured: boolean;
+}
+
 
 export type NodeCategory =
   | 'core'

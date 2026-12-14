@@ -1,20 +1,26 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   authenticateUserInDb,
+  bootstrapFirstAdminInDb,
   closeDatabase,
+  countAdminsInDb,
+  countUsersInDb,
   createSessionForUser,
   createUserInDb,
   db,
   deleteFounderProfileInDb,
   deleteIdeaFromDb,
   deleteSessionByToken,
+  deleteUserByAdmin,
   exportUserWorkspaceBundle,
   getActiveIdeaIdFromDb,
+  getAiSystemConfigFromDb,
   getAllIdeasFromDb,
   getAppPreferencesFromDb,
   getDatabaseMeta,
@@ -22,18 +28,26 @@ import {
   getFounderProfileFromDb,
   getFounderProfilesFromDb,
   getIdeaByIdFromDb,
-  getUserByEmailInDb,
+  getMaskedAiSystemConfig,
+  getPublicAiStatus,
+  getUserByUsernameInDb,
   getUserBySessionToken,
   importUserWorkspaceBundle,
+  isValidUsername,
+  listAllUsersForAdmin,
+  saveAiSystemConfigToDb,
   saveAppPreferencesToDb,
   setActiveIdeaIdInDb,
   syncDatabase,
+  updateUserByAdmin,
   upsertFounderProfileInDb,
   upsertIdeaToDb,
+  type AiProviderMode,
   type StoredAppPreferences,
   type StoredIdeaRecord,
   type StoredNamedFounderProfile,
   type StoredUser,
+  type UserRole,
 } from './db.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -126,9 +140,32 @@ function requireAuth(
   next();
 }
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+function requireAdmin(
+  req: AuthedRequest,
+  res: express.Response,
+  next: express.NextFunction
+) {
+  if (!req.authUser) {
+    res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    return;
+  }
+  if (req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Local administrator access required.' });
+    return;
+  }
+  next();
+}
+
+function getEffectiveGeminiKey(overrideKey?: string): string {
+  const cfg = getAiSystemConfigFromDb();
+  const envKey = (process.env.GEMINI_API_KEY || '').trim();
+  const validEnv = envKey && envKey !== 'MY_GEMINI_API_KEY' ? envKey : '';
+  return (overrideKey ?? '').trim() || cfg.geminiApiKey || validEnv;
+}
+
+function getGeminiClient(overrideKey?: string): GoogleGenAI {
+  const apiKey = getEffectiveGeminiKey(overrideKey);
+  if (!apiKey) {
     throw new Error('GEMINI_API_KEY_MISSING');
   }
   return new GoogleGenAI({
@@ -141,24 +178,248 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
+function normalizeNineRouterUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('NINE_ROUTER_URL_INVALID');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('NINE_ROUTER_URL_INVALID');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('NINE_ROUTER_URL_INVALID');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === '169.254.169.254' || host === 'metadata.google.internal' || host === 'metadata.goog') {
+    throw new Error('NINE_ROUTER_URL_INVALID');
+  }
+  let cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (!cleanPath || cleanPath === '/') {
+    cleanPath = '/v1';
+  }
+  return `${parsed.origin}${cleanPath}`;
+}
+
+function extractOpenAiMessageText(payload: unknown): string {
+  const p = payload as {
+    choices?: { message?: { content?: unknown }; text?: string }[];
+  };
+  const choice = p?.choices?.[0];
+  const content = choice?.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && 'text' in part) {
+          return String((part as { text?: unknown }).text ?? '');
+        }
+        return '';
+      })
+      .join('\n');
+  }
+  if (typeof choice?.text === 'string') return choice.text;
+  return '';
+}
+
+function extractJsonObjectText(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
+    return cleaned;
+  }
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return cleaned.slice(firstBrace, lastBrace + 1);
+  }
+  return cleaned;
+}
+
+async function callNineRouterChatCompletions(params: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
+  expectJson: boolean;
+}): Promise<string> {
+  const normalizedBase = normalizeNineRouterUrl(params.baseUrl);
+  const endpoint = `${normalizedBase}/chat/completions`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (params.apiKey.trim()) {
+    headers.Authorization = `Bearer ${params.apiKey.trim()}`;
+  }
+
+  const sendReq = async (withResponseFormat: boolean) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 90000);
+    try {
+      const body: Record<string, unknown> = {
+        model: params.model,
+        messages: params.messages,
+        temperature: 0.4,
+      };
+      if (withResponseFormat) {
+        body.response_format = { type: 'json_object' };
+      }
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      return { ok: res.ok, status: res.status, text };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let resp = await sendReq(params.expectJson);
+  if (!resp.ok && params.expectJson && resp.status === 400) {
+    // Fallback if a 9Router upstream model rejects response_format
+    resp = await sendReq(false);
+  }
+
+  if (!resp.ok) {
+    let errMsg = `9Router returned HTTP ${resp.status}`;
+    try {
+      const parsedErr = JSON.parse(resp.text) as { error?: { message?: string } | string };
+      if (typeof parsedErr?.error === 'string') errMsg = parsedErr.error;
+      else if (parsedErr?.error?.message) errMsg = parsedErr.error.message;
+    } catch {
+      if (resp.text.trim()) errMsg = `${errMsg}: ${resp.text.slice(0, 200)}`;
+    }
+    throw new Error(errMsg);
+  }
+
+  const data = JSON.parse(resp.text) as unknown;
+  return extractOpenAiMessageText(data);
+}
+
+async function generateStructuredJson<T>(params: {
+  prompt: string;
+  systemInstruction?: string;
+  schemaDescription: string;
+  responseSchema: unknown;
+  thinkingLevel?: ThinkingLevel;
+  history?: { role: 'user' | 'assistant'; content: string }[];
+  fallback: T;
+}): Promise<T> {
+  const cfg = getAiSystemConfigFromDb();
+
+  if (cfg.provider === '9router') {
+    const model = cfg.nineRouterModel.trim();
+    if (!model) {
+      throw new Error('NINE_ROUTER_MODEL_MISSING');
+    }
+    const apiKey = cfg.nineRouterApiKey || (process.env.NINE_ROUTER_API_KEY || '').trim();
+    const systemContent = [
+      params.systemInstruction || 'You are a helpful, structured venture strategy assistant.',
+      'CRITICAL OUTPUT FORMAT: Return ONLY a single valid JSON object (no markdown fences, no extra commentary) matching this exact structure:',
+      params.schemaDescription,
+    ].join('\n\n');
+
+    const messages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [
+      { role: 'system', content: systemContent },
+      ...(params.history || []),
+      { role: 'user', content: params.prompt },
+    ];
+
+    const rawText = await callNineRouterChatCompletions({
+      baseUrl: cfg.nineRouterBaseUrl,
+      apiKey,
+      model,
+      messages,
+      expectJson: true,
+    });
+
+    const jsonText = extractJsonObjectText(rawText);
+    return parseGeminiJson<T>(jsonText, params.fallback);
+  }
+
+  const ai = getGeminiClient();
+  const model = cfg.geminiModel || 'gemini-4-hydrogen';
+  const supportsThinking =
+    model.startsWith('gemini-3') || model.startsWith('gemini-4');
+
+  if (params.history && params.history.length > 0) {
+    const chat = ai.chats.create({
+      model,
+      history: params.history.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: m.content }],
+      })),
+      config: {
+        systemInstruction: params.systemInstruction,
+        ...(supportsThinking && params.thinkingLevel
+          ? { thinkingConfig: { thinkingLevel: params.thinkingLevel } }
+          : {}),
+        responseMimeType: 'application/json',
+        responseSchema: params.responseSchema,
+      },
+    });
+    const response = await chat.sendMessage({ message: params.prompt });
+    return parseGeminiJson<T>(response.text, params.fallback);
+  }
+
+  const response = await ai.models.generateContent({
+    model,
+    contents: params.prompt,
+    config: {
+      ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
+      ...(supportsThinking && params.thinkingLevel
+        ? { thinkingConfig: { thinkingLevel: params.thinkingLevel } }
+        : {}),
+      responseMimeType: 'application/json',
+      responseSchema: params.responseSchema,
+    },
+  });
+
+  return parseGeminiJson<T>(response.text, params.fallback);
+}
+
 function handleApiError(res: express.Response, err: unknown) {
   console.error('Server error:', err);
   const msg = err instanceof Error ? err.message : String(err);
   if (msg === 'GEMINI_API_KEY_MISSING') {
     res.status(500).json({
-      error: 'Gemini API key is not configured. Please verify GEMINI_API_KEY in Settings > Secrets.',
+      error:
+        'Gemini API key is not configured. Ask the local administrator to set it in Settings or configure GEMINI_API_KEY.',
+    });
+    return;
+  }
+  if (msg === 'NINE_ROUTER_URL_INVALID') {
+    res.status(400).json({
+      error:
+        '9Router Base URL is invalid. Ask the local administrator to configure a valid http:// or https:// 9Router URL in Settings.',
+    });
+    return;
+  }
+  if (msg === 'NINE_ROUTER_MODEL_MISSING') {
+    res.status(400).json({
+      error:
+        '9Router Model ID is not configured. Ask the local administrator to choose a 9Router model or combo in Settings.',
     });
     return;
   }
   if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
     res.status(429).json({
-      error: 'Gemini quota limit reached. Please try again shortly or check your API key quota in Settings > Secrets.',
+      error: 'AI provider quota limit reached. Please try again shortly or check your API key quota.',
     });
     return;
   }
   if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
     res.status(403).json({
-      error: 'Gemini API key was rejected. Please verify your key in Settings > Secrets.',
+      error: 'AI provider API key was rejected. Ask the local administrator to verify the key in Settings.',
     });
     return;
   }
@@ -199,46 +460,6 @@ function formatRequiredSkillsContext(requiredSkills: unknown): string {
       };
       const status = s.userCompleted ? 'DONE (Founder has this skill)' : 'MISSING / NOT DONE';
       return `- [${s.importance || 'Important'} | ${s.category || 'General'}] ${s.skill || 'Skill'} -> ${status}`;
-    })
-    .join('\n');
-}
-
-function formatMindMapHierarchy(nodes: unknown): string {
-  if (!Array.isArray(nodes) || nodes.length === 0) {
-    return 'Root concept only.';
-  }
-  const list = nodes as {
-    id?: string;
-    parentId?: string | null;
-    label?: string;
-    category?: string;
-    details?: string;
-  }[];
-  const byId = new Map(list.map((n) => [n.id, n]));
-  const getDepth = (node: typeof list[number]): number => {
-    let depth = 0;
-    let cur = node;
-    const seen = new Set<string>();
-    while (cur.parentId && !seen.has(cur.id || '')) {
-      if (cur.id) seen.add(cur.id);
-      const parent = byId.get(cur.parentId);
-      if (!parent) break;
-      depth += 1;
-      cur = parent;
-    }
-    return depth;
-  };
-  return list
-    .map((n) => {
-      const depth = getDepth(n);
-      const parent = n.parentId ? byId.get(n.parentId) : null;
-      const roleTag =
-        depth === 0
-          ? 'Core Concept'
-          : depth === 1
-            ? 'Core Pillar'
-            : `Sub-Node under "${parent?.label || 'Branch'}"`;
-      return `${'  '.repeat(Math.min(depth, 3))}- [${n.category || 'strategy'} | ${roleTag}] ${n.label || ''}${n.details ? `: ${n.details}` : ''}`;
     })
     .join('\n');
 }
@@ -287,15 +508,34 @@ app.get('/api/health', (_req, res) => {
   }
 });
 
-app.post('/api/auth/register', (req, res) => {
+app.get('/api/auth/bootstrap-status', (_req, res) => {
   try {
-    const { name, email, password } = req.body ?? {};
-    if (typeof name !== 'string' || name.trim().length < 2) {
-      res.status(400).json({ error: 'Please enter your name (at least 2 characters).' });
+    res.json({
+      hasAdmin: countAdminsInDb() > 0,
+      userCount: countUsersInDb(),
+    });
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.post('/api/auth/setup-admin', (req, res) => {
+  try {
+    if (countAdminsInDb() > 0) {
+      res.status(403).json({
+        error: 'Local administrator is already configured. Please sign in.',
+      });
       return;
     }
-    if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      res.status(400).json({ error: 'Please enter a valid email address.' });
+    const { name, username, password } = req.body ?? {};
+    if (typeof name !== 'string' || name.trim().length < 2) {
+      res.status(400).json({ error: 'Please enter admin name (at least 2 characters).' });
+      return;
+    }
+    if (typeof username !== 'string' || !isValidUsername(username)) {
+      res.status(400).json({
+        error: 'Username must be 2–40 characters using letters, numbers, dots, underscores, or hyphens.',
+      });
       return;
     }
     if (typeof password !== 'string' || password.length < 6) {
@@ -303,31 +543,45 @@ app.post('/api/auth/register', (req, res) => {
       return;
     }
 
-    const existing = getUserByEmailInDb(email);
-    if (existing) {
-      res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
-      return;
-    }
-
-    const user = createUserInDb({ name, email, password });
+    const user = bootstrapFirstAdminInDb({ name, username, password });
     const token = createSessionForUser(user.id);
     setSessionCookie(req, res, token);
     res.status(201).json({ token, user });
   } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg === 'ADMIN_ALREADY_EXISTS') {
+      res.status(403).json({ error: 'Local administrator is already configured.' });
+      return;
+    }
+    if (msg === 'USERNAME_ALREADY_EXISTS') {
+      res.status(409).json({ error: 'This username is already taken by another user.' });
+      return;
+    }
     handleApiError(res, err);
   }
 });
 
+app.post('/api/auth/register', (_req, res) => {
+  res.status(403).json({
+    error: 'Self-registration is disabled. Only the local administrator can add new users.',
+  });
+});
+
 app.post('/api/auth/login', (req, res) => {
   try {
-    const { email, password } = req.body ?? {};
-    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
-      res.status(400).json({ error: 'Email and password are required.' });
+    const { username, password } = req.body ?? {};
+    if (
+      typeof username !== 'string' ||
+      typeof password !== 'string' ||
+      !username.trim() ||
+      !password
+    ) {
+      res.status(400).json({ error: 'Username and password are required.' });
       return;
     }
-    const user = authenticateUserInDb(email, password);
+    const user = authenticateUserInDb(username, password);
     if (!user) {
-      res.status(401).json({ error: 'Invalid email or password.' });
+      res.status(401).json({ error: 'Invalid username or password.' });
       return;
     }
     const token = createSessionForUser(user.id);
@@ -352,7 +606,271 @@ app.post('/api/auth/logout', (req: AuthedRequest, res) => {
 });
 
 app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
-  res.json({ user: req.authUser });
+  res.json({
+    user: req.authUser,
+    aiStatus: getPublicAiStatus(),
+  });
+});
+
+// ==================== Local Admin: User Management & AI/9Router Config ====================
+
+app.get('/api/admin/users', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
+  try {
+    res.json({ users: listAllUsersForAdmin() });
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.post('/api/admin/users', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  try {
+    const { name, username, password, role } = req.body ?? {};
+    if (typeof name !== 'string' || name.trim().length < 2) {
+      res.status(400).json({ error: 'User name must be at least 2 characters.' });
+      return;
+    }
+    if (typeof username !== 'string' || !isValidUsername(username)) {
+      res.status(400).json({
+        error: 'Username must be 2–40 characters using letters, numbers, dots, underscores, or hyphens.',
+      });
+      return;
+    }
+    if (typeof password !== 'string' || password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+      return;
+    }
+    const existing = getUserByUsernameInDb(username);
+    if (existing) {
+      res.status(409).json({ error: 'A user with this username already exists.' });
+      return;
+    }
+    const userRole: UserRole = role === 'admin' ? 'admin' : 'user';
+    const created = createUserInDb({ name, username, password, role: userRole });
+    syncDatabase();
+    res.status(201).json({ user: created });
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.put('/api/admin/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  try {
+    const userId = String(req.params.id || '').trim();
+    const { name, role, password } = req.body ?? {};
+    if (typeof name === 'string' && name.trim().length > 0 && name.trim().length < 2) {
+      res.status(400).json({ error: 'User name must be at least 2 characters.' });
+      return;
+    }
+    if (typeof password === 'string' && password.length > 0 && password.length < 6) {
+      res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+      return;
+    }
+    const updated = updateUserByAdmin({
+      userId,
+      actorUserId: req.authUser!.id,
+      name: typeof name === 'string' ? name : undefined,
+      role: role === 'admin' || role === 'user' ? role : undefined,
+      password: typeof password === 'string' ? password : undefined,
+    });
+    syncDatabase();
+    res.json({ user: updated });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg === 'USER_NOT_FOUND') {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (msg === 'CANNOT_DEMOTE_SELF' || msg === 'CANNOT_DEMOTE_LAST_ADMIN') {
+      res.status(400).json({ error: 'Cannot remove admin role from yourself or the last admin.' });
+      return;
+    }
+    handleApiError(res, err);
+  }
+});
+
+app.delete('/api/admin/users/:id', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  try {
+    const userId = String(req.params.id || '').trim();
+    deleteUserByAdmin({
+      userId,
+      actorUserId: req.authUser!.id,
+    });
+    syncDatabase();
+    res.json({ deleted: true });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg === 'USER_NOT_FOUND') {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    if (msg === 'CANNOT_DELETE_SELF' || msg === 'CANNOT_DELETE_LAST_ADMIN') {
+      res.status(400).json({ error: 'Cannot delete your own account or the last admin.' });
+      return;
+    }
+    handleApiError(res, err);
+  }
+});
+
+app.get('/api/admin/ai-settings', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
+  try {
+    res.json({
+      config: getMaskedAiSystemConfig(),
+      publicStatus: getPublicAiStatus(),
+    });
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.put('/api/admin/ai-settings', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  try {
+    const {
+      provider,
+      geminiApiKey,
+      clearGeminiApiKey,
+      geminiModel,
+      nineRouterBaseUrl,
+      nineRouterApiKey,
+      clearNineRouterApiKey,
+      nineRouterModel,
+    } = req.body ?? {};
+
+    let validatedBaseUrl: string | undefined;
+    if (typeof nineRouterBaseUrl === 'string' && nineRouterBaseUrl.trim()) {
+      validatedBaseUrl = normalizeNineRouterUrl(nineRouterBaseUrl);
+    }
+
+    const nextProvider: AiProviderMode | undefined =
+      provider === '9router' ? '9router' : provider === 'gemini' ? 'gemini' : undefined;
+
+    const config = saveAiSystemConfigToDb({
+      provider: nextProvider,
+      geminiApiKey: typeof geminiApiKey === 'string' ? geminiApiKey : undefined,
+      clearGeminiApiKey: Boolean(clearGeminiApiKey),
+      geminiModel: typeof geminiModel === 'string' ? geminiModel : undefined,
+      nineRouterBaseUrl: validatedBaseUrl,
+      nineRouterApiKey: typeof nineRouterApiKey === 'string' ? nineRouterApiKey : undefined,
+      clearNineRouterApiKey: Boolean(clearNineRouterApiKey),
+      nineRouterModel: typeof nineRouterModel === 'string' ? nineRouterModel : undefined,
+    });
+
+    res.json({
+      config,
+      publicStatus: getPublicAiStatus(),
+    });
+  } catch (err) {
+    handleApiError(res, err);
+  }
+});
+
+app.post('/api/admin/ai-settings/test', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+  try {
+    const saved = getAiSystemConfigFromDb();
+    const body = req.body ?? {};
+    const testProvider: AiProviderMode =
+      body.provider === '9router'
+        ? '9router'
+        : body.provider === 'gemini'
+          ? 'gemini'
+          : saved.provider;
+
+    if (testProvider === '9router') {
+      const rawUrl =
+        typeof body.nineRouterBaseUrl === 'string' && body.nineRouterBaseUrl.trim()
+          ? body.nineRouterBaseUrl
+          : saved.nineRouterBaseUrl;
+      const baseUrl = normalizeNineRouterUrl(rawUrl);
+      const apiKey =
+        (typeof body.nineRouterApiKey === 'string' && body.nineRouterApiKey.trim()) ||
+        saved.nineRouterApiKey ||
+        (process.env.NINE_ROUTER_API_KEY || '').trim();
+
+      const headers: Record<string, string> = {};
+      if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      let models: string[] = [];
+      try {
+        const resp = await fetch(`${baseUrl}/models`, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          const text = await resp.text().catch(() => '');
+          res.status(502).json({
+            error: `9Router /models returned HTTP ${resp.status}${text ? `: ${text.slice(0, 160)}` : ''}`,
+          });
+          return;
+        }
+        const json = (await resp.json()) as {
+          data?: { id?: string }[];
+          models?: { id?: string }[];
+        };
+        const list = Array.isArray(json?.data)
+          ? json.data
+          : Array.isArray(json?.models)
+            ? json.models
+            : [];
+        models = list
+          .map((item) => (typeof item?.id === 'string' ? item.id.trim() : ''))
+          .filter(Boolean);
+      } finally {
+        clearTimeout(timer);
+      }
+
+      const targetModel =
+        (typeof body.nineRouterModel === 'string' && body.nineRouterModel.trim()) ||
+        saved.nineRouterModel;
+
+      if (targetModel && body.verifyCompletion) {
+        await callNineRouterChatCompletions({
+          baseUrl,
+          apiKey,
+          model: targetModel,
+          messages: [
+            { role: 'system', content: 'Return JSON: {"ok":true}' },
+            { role: 'user', content: 'ping' },
+          ],
+          expectJson: true,
+        });
+      }
+
+      res.json({
+        ok: true,
+        provider: '9router',
+        baseUrl,
+        models,
+        model: targetModel || models[0] || '',
+      });
+      return;
+    }
+
+    const overrideKey =
+      typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()
+        ? body.geminiApiKey.trim()
+        : undefined;
+    const model =
+      (typeof body.geminiModel === 'string' && body.geminiModel.trim()) ||
+      saved.geminiModel ||
+      'gemini-4-hydrogen';
+    const ai = getGeminiClient(overrideKey);
+    const result = await ai.models.generateContent({
+      model,
+      contents: 'Reply with OK',
+    });
+    res.json({
+      ok: true,
+      provider: 'gemini',
+      model,
+      sample: (result.text || 'OK').slice(0, 40),
+    });
+  } catch (err) {
+    handleApiError(res, err);
+  }
 });
 
 // ==================== User-Scoped SQLite Workspace Endpoints ====================
@@ -589,7 +1107,6 @@ app.post('/api/ai/bootstrap-map', requireAuth, async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
     const prompt = `You are a pragmatic venture strategist and business architect.
 Analyze this business idea together with the founder's actual skills, experience, passion, and constraints.
 
@@ -619,63 +1136,63 @@ For each required skill provide:
 - whyNeeded: 1 concise sentence explaining why this idea needs this skill to succeed
 - matchedWithProfile: true if the Founder Skills or Founder Experience clearly demonstrates this capability, false otherwise.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            nodes: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  label: { type: Type.STRING },
-                  details: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
-                  },
+    const parsed = await generateStructuredJson({
+      prompt,
+      thinkingLevel: ThinkingLevel.LOW,
+      schemaDescription: `{
+  "nodes": [{ "label": "string", "details": "string", "category": "strategy|channel|monetization|risk|pivot|skill_leverage" }],
+  "requiredSkills": [{ "skill": "string", "category": "Technical|Sales & Growth|Operations|Domain & Compliance|Finance & Strategy", "importance": "Critical|Important|Nice to Have", "whyNeeded": "string", "matchedWithProfile": true }]
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          nodes: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                label: { type: Type.STRING },
+                details: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
                 },
-                required: ['label', 'details', 'category'],
               },
-            },
-            requiredSkills: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  skill: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: [
-                      'Technical',
-                      'Sales & Growth',
-                      'Operations',
-                      'Domain & Compliance',
-                      'Finance & Strategy',
-                    ],
-                  },
-                  importance: {
-                    type: Type.STRING,
-                    enum: ['Critical', 'Important', 'Nice to Have'],
-                  },
-                  whyNeeded: { type: Type.STRING },
-                  matchedWithProfile: { type: Type.BOOLEAN },
-                },
-                required: ['skill', 'category', 'importance', 'whyNeeded', 'matchedWithProfile'],
-              },
+              required: ['label', 'details', 'category'],
             },
           },
-          required: ['nodes', 'requiredSkills'],
+          requiredSkills: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                skill: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: [
+                    'Technical',
+                    'Sales & Growth',
+                    'Operations',
+                    'Domain & Compliance',
+                    'Finance & Strategy',
+                  ],
+                },
+                importance: {
+                  type: Type.STRING,
+                  enum: ['Critical', 'Important', 'Nice to Have'],
+                },
+                whyNeeded: { type: Type.STRING },
+                matchedWithProfile: { type: Type.BOOLEAN },
+              },
+              required: ['skill', 'category', 'importance', 'whyNeeded', 'matchedWithProfile'],
+            },
+          },
         },
+        required: ['nodes', 'requiredSkills'],
       },
+      fallback: { nodes: [], requiredSkills: [] },
     });
 
-    const parsed = JSON.parse((response.text ?? '{"nodes":[],"requiredSkills":[]}').trim());
     res.json(parsed);
   } catch (err) {
     handleApiError(res, err);
@@ -690,7 +1207,6 @@ app.post('/api/ai/required-skills', requireAuth, async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
     const mapSummary = Array.isArray(nodes)
       ? nodes.map((n: { label: string; category: string }) => `- [${n.category}] ${n.label}`).join('\n')
       : '';
@@ -717,48 +1233,47 @@ Generate 6-8 concrete skills required to run this business. For each skill:
 - whyNeeded: 1 practical sentence explaining why it matters for running this business
 - matchedWithProfile: true if the founder already possesses this skill based on their skills/experience, false if missing or weak.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            requiredSkills: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  skill: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: [
-                      'Technical',
-                      'Sales & Growth',
-                      'Operations',
-                      'Domain & Compliance',
-                      'Finance & Strategy',
-                    ],
-                  },
-                  importance: {
-                    type: Type.STRING,
-                    enum: ['Critical', 'Important', 'Nice to Have'],
-                  },
-                  whyNeeded: { type: Type.STRING },
-                  matchedWithProfile: { type: Type.BOOLEAN },
+    const parsed = await generateStructuredJson({
+      prompt,
+      thinkingLevel: ThinkingLevel.LOW,
+      schemaDescription: `{
+  "requiredSkills": [{ "skill": "string", "category": "Technical|Sales & Growth|Operations|Domain & Compliance|Finance & Strategy", "importance": "Critical|Important|Nice to Have", "whyNeeded": "string", "matchedWithProfile": true }]
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          requiredSkills: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                skill: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: [
+                    'Technical',
+                    'Sales & Growth',
+                    'Operations',
+                    'Domain & Compliance',
+                    'Finance & Strategy',
+                  ],
                 },
-                required: ['skill', 'category', 'importance', 'whyNeeded', 'matchedWithProfile'],
+                importance: {
+                  type: Type.STRING,
+                  enum: ['Critical', 'Important', 'Nice to Have'],
+                },
+                whyNeeded: { type: Type.STRING },
+                matchedWithProfile: { type: Type.BOOLEAN },
               },
+              required: ['skill', 'category', 'importance', 'whyNeeded', 'matchedWithProfile'],
             },
           },
-          required: ['requiredSkills'],
         },
+        required: ['requiredSkills'],
       },
+      fallback: { requiredSkills: [] },
     });
 
-    const parsed = JSON.parse((response.text ?? '{"requiredSkills":[]}').trim());
     res.json(parsed);
   } catch (err) {
     handleApiError(res, err);
@@ -773,7 +1288,6 @@ app.post('/api/ai/expand-node', requireAuth, async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
     const existingLabels = Array.isArray(allNodes)
       ? allNodes.map((n: { label: string; category: string }) => `- [${n.category}] ${n.label}`).join('\n')
       : '';
@@ -810,311 +1324,38 @@ ${customPrompt && action !== 'custom' ? `Additional user note: ${customPrompt}` 
 
 Avoid duplicating existing nodes. Keep labels crisp (3-6 words) and details practical (1-2 sentences). Also provide a 1-sentence strategicInsight connecting these new branches to the founder's profile.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            strategicInsight: { type: Type.STRING },
-            children: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  label: { type: Type.STRING },
-                  details: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
-                  },
+    const parsed = await generateStructuredJson({
+      prompt,
+      thinkingLevel: ThinkingLevel.LOW,
+      schemaDescription: `{
+  "strategicInsight": "string",
+  "children": [{ "label": "string", "details": "string", "category": "strategy|channel|monetization|risk|pivot|skill_leverage" }]
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          strategicInsight: { type: Type.STRING },
+          children: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                label: { type: Type.STRING },
+                details: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
                 },
-                required: ['label', 'details', 'category'],
               },
+              required: ['label', 'details', 'category'],
             },
           },
-          required: ['strategicInsight', 'children'],
         },
+        required: ['strategicInsight', 'children'],
       },
+      fallback: { strategicInsight: '', children: [] },
     });
 
-    const parsed = JSON.parse((response.text ?? '{"strategicInsight":"","children":[]}').trim());
-    res.json(parsed);
-  } catch (err) {
-    handleApiError(res, err);
-  }
-});
-
-app.post('/api/ai/category-options', requireAuth, async (req, res) => {
-  try {
-    const { idea, founderProfile, selectedNode, allNodes, category, language } = req.body ?? {};
-    const validCategories = [
-      'skill_leverage',
-      'strategy',
-      'channel',
-      'monetization',
-      'pivot',
-      'risk',
-    ] as const;
-    if (!idea?.title || !selectedNode?.label || !validCategories.includes(category)) {
-      res.status(400).json({ error: 'Idea context, selected node, and valid category are required.' });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    const hierarchy = formatMindMapHierarchy(allNodes);
-
-    const categoryGuidance: Record<string, string> = {
-      skill_leverage:
-        'Generate 5 distinct ways the founder can directly turn their specific skills, industry experience, or passion into an unfair execution advantage attached to this node.',
-      strategy:
-        'Generate 5 distinct product wedges, positioning choices, or go-to-market execution strategies attached to this node.',
-      channel:
-        'Generate 5 concrete customer acquisition, partnership, community, or outbound distribution channels tailored to the founder’s constraints.',
-      monetization:
-        'Generate 5 realistic pricing models, packaging tiers, or revenue mechanisms suited to this target customer.',
-      pivot:
-        'Generate 5 bold yet practical pivot angles, niche focuses, or business-model shifts branching from this node.',
-      risk:
-        'Generate 5 specific operational, market, unit-economics, or founder-skill risks and blind spots branching from this node.',
-    };
-
-    const prompt = `You are a pragmatic startup strategist helping a founder pick concrete options to add to their business Mind Map.
-
-${formatLanguageDirective(language)}
-
-${formatFounderContext(founderProfile)}
-
-Business Idea: ${idea.title}
-Summary: ${idea.summary}
-Target Market: ${idea.targetMarket || 'Unspecified'}
-
-Existing Mind Map Hierarchy:
-${hierarchy}
-
-Parent Node Where Selected Options Will Attach:
-Label: ${selectedNode.label}
-Category: ${selectedNode.category}
-Details: ${selectedNode.details || 'None'}
-
-Requested Option Category: ${category}
-Directive: ${categoryGuidance[category]}
-
-Generate exactly 5 distinct, non-overlapping candidate nodes in category "${category}" so the user can select one or more to add to the Mind Map.
-Avoid duplicating existing nodes. Keep labels crisp (3-6 words) and details practical (1-2 sentences).
-Also provide a 1-sentence strategicInsight explaining how these "${category}" options align with the founder's profile.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            strategicInsight: { type: Type.STRING },
-            options: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  label: { type: Type.STRING },
-                  details: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: ['skill_leverage', 'strategy', 'channel', 'monetization', 'pivot', 'risk'],
-                  },
-                },
-                required: ['label', 'details', 'category'],
-              },
-            },
-          },
-          required: ['strategicInsight', 'options'],
-        },
-      },
-    });
-
-    const parsed = parseGeminiJson<{
-      strategicInsight?: string;
-      options?: { label: string; details: string; category: string }[];
-    }>(response.text, { strategicInsight: '', options: [] });
-
-    res.json({
-      strategicInsight: parsed.strategicInsight || '',
-      options: Array.isArray(parsed.options)
-        ? parsed.options.map((opt) => ({
-            label: opt.label,
-            details: opt.details,
-            category,
-          }))
-        : [],
-    });
-  } catch (err) {
-    handleApiError(res, err);
-  }
-});
-
-app.post('/api/ai/apply-pivot', requireAuth, async (req, res) => {
-  try {
-    const {
-      idea,
-      founderProfile,
-      nodes,
-      requiredSkills,
-      questions,
-      validationReport,
-      pivotDirection,
-      language,
-    } = req.body ?? {};
-
-    if (!idea?.title || typeof pivotDirection !== 'string' || !pivotDirection.trim()) {
-      res.status(400).json({ error: 'Idea context and chosen pivot direction are required.' });
-      return;
-    }
-
-    const ai = getGeminiClient();
-    const hierarchy = formatMindMapHierarchy(nodes);
-    const qaSummary =
-      Array.isArray(questions) && questions.length > 0
-        ? questions
-            .filter((q: { answer?: string }) => q.answer && q.answer.trim())
-            .map((q: { question: string; answer?: string; category: string }) => `[${q.category}] Q: ${q.question}\nA: ${q.answer}`)
-            .join('\n\n')
-        : 'No answered Q&A yet.';
-
-    const reportContext = validationReport
-      ? [
-          `Prior Verdict: ${validationReport.verdict} — ${validationReport.verdictHeadline}`,
-          `Scores: Overall ${validationReport.overallScore}/100 | Skill Fit ${validationReport.skillFitScore}/100 | Market ${validationReport.marketViabilityScore}/100 | Execution ${validationReport.executionReadinessScore}/100`,
-          `Executive Summary: ${validationReport.executiveSummary}`,
-          `Matching Strengths: ${(validationReport.skillAlignmentAnalysis?.matchingStrengths || []).join('; ')}`,
-          `Critical Skill/Resource Gaps to Solve: ${(validationReport.skillAlignmentAnalysis?.criticalGaps || []).join('; ')}`,
-          `Key Risks to Mitigate: ${(validationReport.riskAnalysis || []).map((r: { risk: string; severity: string }) => `[${r.severity}] ${r.risk}`).join('; ')}`,
-          `Prior Pivot Recommendations: ${(validationReport.pivotRecommendations || []).join('; ')}`,
-        ].join('\n')
-      : 'No prior validation report compiled.';
-
-    const prompt = `You are a senior startup turnaround and venture architect.
-The founder has reviewed the prior validation analysis and decided to PIVOT this business concept.
-Your job is to synthesize ALL prior analysis findings (scores, skill gaps, risks, Q&A answers, Mind Map insights) with the founder's real profile and chosen pivot direction to create a comprehensive, stronger pivoted business concept.
-
-${formatLanguageDirective(language)}
-
-${formatFounderContext(founderProfile)}
-
-Original Idea:
-Title: ${idea.title}
-Summary: ${idea.summary}
-Target Market: ${idea.targetMarket || 'Unspecified'}
-
-Prior Required Skillset Checklist:
-${formatRequiredSkillsContext(requiredSkills)}
-
-Prior Mind Map Context:
-${hierarchy}
-
-Prior Answered Q&A:
-${qaSummary}
-
-Prior Validation Analysis Results:
-${reportContext}
-
-Chosen Pivot Direction from Founder:
-${pivotDirection.trim()}
-
-Deliver a complete, deeply grounded pivoted concept package:
-1. title: sharp new pivoted concept title (3-7 words)
-2. summary: 2-3 clear sentences explaining the pivoted offer, target workflow, and how it fixes the prior weaknesses
-3. targetMarket: specific, reachable early-adopter segment for the pivot
-4. pivotRationale: 2-3 sentences summarizing what changed from the original validation analysis and why founder fit / economics are stronger now
-5. nodes: 6 comprehensive Mind Map core pillars (covering skill_leverage, strategy, channel, monetization, risk, pivot) reflecting the pivoted direction and prior insights
-6. requiredSkills: 6 concrete skills required to execute the pivoted business (with matchedWithProfile evaluated against the founder profile)
-7. questions: 4 targeted validation Q&A questions (with rationale, category, and 3 suggestedOptions each) to validate the new pivot's critical assumptions.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            summary: { type: Type.STRING },
-            targetMarket: { type: Type.STRING },
-            pivotRationale: { type: Type.STRING },
-            nodes: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  label: { type: Type.STRING },
-                  details: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
-                  },
-                },
-                required: ['label', 'details', 'category'],
-              },
-            },
-            requiredSkills: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  skill: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: [
-                      'Technical',
-                      'Sales & Growth',
-                      'Operations',
-                      'Domain & Compliance',
-                      'Finance & Strategy',
-                    ],
-                  },
-                  importance: {
-                    type: Type.STRING,
-                    enum: ['Critical', 'Important', 'Nice to Have'],
-                  },
-                  whyNeeded: { type: Type.STRING },
-                  matchedWithProfile: { type: Type.BOOLEAN },
-                },
-                required: ['skill', 'category', 'importance', 'whyNeeded', 'matchedWithProfile'],
-              },
-            },
-            questions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  question: { type: Type.STRING },
-                  rationale: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: ['skill_fit', 'market', 'execution', 'unit_economics', 'risk'],
-                  },
-                  suggestedOptions: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
-                },
-                required: ['question', 'rationale', 'category', 'suggestedOptions'],
-              },
-            },
-          },
-          required: ['title', 'summary', 'targetMarket', 'pivotRationale', 'nodes', 'requiredSkills', 'questions'],
-        },
-      },
-    });
-
-    const parsed = parseGeminiJson(response.text, {});
     res.json(parsed);
   } catch (err) {
     handleApiError(res, err);
@@ -1129,8 +1370,9 @@ app.post('/api/ai/generate-questions', requireAuth, async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const mapSummary = formatMindMapHierarchy(nodes);
+    const mapSummary = Array.isArray(nodes)
+      ? nodes.map((n: { label: string; category: string; details?: string }) => `- [${n.category}] ${n.label}: ${n.details || ''}`).join('\n')
+      : '';
 
     const priorQA =
       Array.isArray(existingQuestions) && existingQuestions.length > 0
@@ -1165,41 +1407,40 @@ Do not repeat prior questions. For each question, include:
 - rationale: 1 short sentence explaining why this question affects whether the idea works for this founder
 - suggestedOptions: 3 concise, realistic answer choices the user can tap or customize.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            questions: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  question: { type: Type.STRING },
-                  rationale: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: ['skill_fit', 'market', 'execution', 'unit_economics', 'risk'],
-                  },
-                  suggestedOptions: {
-                    type: Type.ARRAY,
-                    items: { type: Type.STRING },
-                  },
+    const parsed = await generateStructuredJson({
+      prompt,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+      schemaDescription: `{
+  "questions": [{ "question": "string", "rationale": "string", "category": "skill_fit|market|execution|unit_economics|risk", "suggestedOptions": ["string"] }]
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                question: { type: Type.STRING },
+                rationale: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: ['skill_fit', 'market', 'execution', 'unit_economics', 'risk'],
                 },
-                required: ['question', 'rationale', 'category', 'suggestedOptions'],
+                suggestedOptions: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
               },
+              required: ['question', 'rationale', 'category', 'suggestedOptions'],
             },
           },
-          required: ['questions'],
         },
+        required: ['questions'],
       },
+      fallback: { questions: [] },
     });
 
-    const parsed = JSON.parse((response.text ?? '{"questions":[]}').trim());
     res.json(parsed);
   } catch (err) {
     handleApiError(res, err);
@@ -1214,8 +1455,9 @@ app.post('/api/ai/compile-report', requireAuth, async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const mapSummary = formatMindMapHierarchy(nodes);
+    const mapSummary = Array.isArray(nodes)
+      ? nodes.map((n: { label: string; category: string; details?: string }) => `- [${n.category}] ${n.label}: ${n.details || ''}`).join('\n')
+      : '';
 
     const qaSummary =
       Array.isArray(questions) && questions.length > 0
@@ -1259,82 +1501,96 @@ Deliver a comprehensive, honest, structured validation report:
 - actionableNextSteps: 4-5 concrete validation steps with timeframe (e.g. "Days 1-3", "Week 2") and expectedOutcome
 - pivotRecommendations: 2-3 concrete pivot options tailored to the founder's skills.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            verdict: {
-              type: Type.STRING,
-              enum: ['WORKS', 'NEEDS_PIVOT', 'DOES_NOT_WORK'],
+    const parsed = await generateStructuredJson({
+      prompt,
+      thinkingLevel: ThinkingLevel.HIGH,
+      schemaDescription: `{
+  "verdict": "WORKS|NEEDS_PIVOT|DOES_NOT_WORK",
+  "verdictHeadline": "string",
+  "overallScore": 0,
+  "skillFitScore": 0,
+  "marketViabilityScore": 0,
+  "executionReadinessScore": 0,
+  "executiveSummary": "string",
+  "skillAlignmentAnalysis": {
+    "matchingStrengths": ["string"],
+    "criticalGaps": ["string"],
+    "passionSustainability": "string",
+    "founderAdvantageSummary": "string"
+  },
+  "riskAnalysis": [{ "risk": "string", "severity": "High|Medium|Low", "mitigation": "string" }],
+  "actionableNextSteps": [{ "step": "string", "timeframe": "string", "expectedOutcome": "string" }],
+  "pivotRecommendations": ["string"]
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          verdict: {
+            type: Type.STRING,
+            enum: ['WORKS', 'NEEDS_PIVOT', 'DOES_NOT_WORK'],
+          },
+          verdictHeadline: { type: Type.STRING },
+          overallScore: { type: Type.INTEGER },
+          skillFitScore: { type: Type.INTEGER },
+          marketViabilityScore: { type: Type.INTEGER },
+          executionReadinessScore: { type: Type.INTEGER },
+          executiveSummary: { type: Type.STRING },
+          skillAlignmentAnalysis: {
+            type: Type.OBJECT,
+            properties: {
+              matchingStrengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+              criticalGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
+              passionSustainability: { type: Type.STRING },
+              founderAdvantageSummary: { type: Type.STRING },
             },
-            verdictHeadline: { type: Type.STRING },
-            overallScore: { type: Type.INTEGER },
-            skillFitScore: { type: Type.INTEGER },
-            marketViabilityScore: { type: Type.INTEGER },
-            executionReadinessScore: { type: Type.INTEGER },
-            executiveSummary: { type: Type.STRING },
-            skillAlignmentAnalysis: {
+            required: ['matchingStrengths', 'criticalGaps', 'passionSustainability', 'founderAdvantageSummary'],
+          },
+          riskAnalysis: {
+            type: Type.ARRAY,
+            items: {
               type: Type.OBJECT,
               properties: {
-                matchingStrengths: { type: Type.ARRAY, items: { type: Type.STRING } },
-                criticalGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
-                passionSustainability: { type: Type.STRING },
-                founderAdvantageSummary: { type: Type.STRING },
+                risk: { type: Type.STRING },
+                severity: { type: Type.STRING, enum: ['High', 'Medium', 'Low'] },
+                mitigation: { type: Type.STRING },
               },
-              required: ['matchingStrengths', 'criticalGaps', 'passionSustainability', 'founderAdvantageSummary'],
-            },
-            riskAnalysis: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  risk: { type: Type.STRING },
-                  severity: { type: Type.STRING, enum: ['High', 'Medium', 'Low'] },
-                  mitigation: { type: Type.STRING },
-                },
-                required: ['risk', 'severity', 'mitigation'],
-              },
-            },
-            actionableNextSteps: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  step: { type: Type.STRING },
-                  timeframe: { type: Type.STRING },
-                  expectedOutcome: { type: Type.STRING },
-                },
-                required: ['step', 'timeframe', 'expectedOutcome'],
-              },
-            },
-            pivotRecommendations: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
+              required: ['risk', 'severity', 'mitigation'],
             },
           },
-          required: [
-            'verdict',
-            'verdictHeadline',
-            'overallScore',
-            'skillFitScore',
-            'marketViabilityScore',
-            'executionReadinessScore',
-            'executiveSummary',
-            'skillAlignmentAnalysis',
-            'riskAnalysis',
-            'actionableNextSteps',
-            'pivotRecommendations',
-          ],
+          actionableNextSteps: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                step: { type: Type.STRING },
+                timeframe: { type: Type.STRING },
+                expectedOutcome: { type: Type.STRING },
+              },
+              required: ['step', 'timeframe', 'expectedOutcome'],
+            },
+          },
+          pivotRecommendations: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
         },
+        required: [
+          'verdict',
+          'verdictHeadline',
+          'overallScore',
+          'skillFitScore',
+          'marketViabilityScore',
+          'executionReadinessScore',
+          'executiveSummary',
+          'skillAlignmentAnalysis',
+          'riskAnalysis',
+          'actionableNextSteps',
+          'pivotRecommendations',
+        ],
       },
+      fallback: {},
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
     res.json(parsed);
   } catch (err) {
     handleApiError(res, err);
@@ -1349,8 +1605,9 @@ app.post('/api/ai/lean-canvas', requireAuth, async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const mapSummary = formatMindMapHierarchy(nodes);
+    const mapSummary = Array.isArray(nodes)
+      ? nodes.map((n: { label: string; category: string }) => `- [${n.category}] ${n.label}`).join('\n')
+      : '';
 
     const reportContext = validationReport
       ? `Validation Verdict: ${validationReport.verdict} (${validationReport.overallScore}/100) — ${validationReport.verdictHeadline}`
@@ -1384,43 +1641,51 @@ ${refineContext}
 
 Keep each bullet crisp, concrete, and non-generic (avoid buzzwords).`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            problem: { type: Type.ARRAY, items: { type: Type.STRING } },
-            customerSegments: { type: Type.ARRAY, items: { type: Type.STRING } },
-            uniqueValueProposition: { type: Type.STRING },
-            solution: { type: Type.ARRAY, items: { type: Type.STRING } },
-            channels: { type: Type.ARRAY, items: { type: Type.STRING } },
-            revenueStreams: { type: Type.ARRAY, items: { type: Type.STRING } },
-            costStructure: { type: Type.ARRAY, items: { type: Type.STRING } },
-            keyMetrics: { type: Type.ARRAY, items: { type: Type.STRING } },
-            unfairAdvantage: { type: Type.STRING },
-            strategicDirectionSummary: { type: Type.STRING },
-          },
-          required: [
-            'problem',
-            'customerSegments',
-            'uniqueValueProposition',
-            'solution',
-            'channels',
-            'revenueStreams',
-            'costStructure',
-            'keyMetrics',
-            'unfairAdvantage',
-            'strategicDirectionSummary',
-          ],
+    const parsed = await generateStructuredJson({
+      prompt,
+      thinkingLevel: ThinkingLevel.MEDIUM,
+      schemaDescription: `{
+  "problem": ["string"],
+  "customerSegments": ["string"],
+  "uniqueValueProposition": "string",
+  "solution": ["string"],
+  "channels": ["string"],
+  "revenueStreams": ["string"],
+  "costStructure": ["string"],
+  "keyMetrics": ["string"],
+  "unfairAdvantage": "string",
+  "strategicDirectionSummary": "string"
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          problem: { type: Type.ARRAY, items: { type: Type.STRING } },
+          customerSegments: { type: Type.ARRAY, items: { type: Type.STRING } },
+          uniqueValueProposition: { type: Type.STRING },
+          solution: { type: Type.ARRAY, items: { type: Type.STRING } },
+          channels: { type: Type.ARRAY, items: { type: Type.STRING } },
+          revenueStreams: { type: Type.ARRAY, items: { type: Type.STRING } },
+          costStructure: { type: Type.ARRAY, items: { type: Type.STRING } },
+          keyMetrics: { type: Type.ARRAY, items: { type: Type.STRING } },
+          unfairAdvantage: { type: Type.STRING },
+          strategicDirectionSummary: { type: Type.STRING },
         },
+        required: [
+          'problem',
+          'customerSegments',
+          'uniqueValueProposition',
+          'solution',
+          'channels',
+          'revenueStreams',
+          'costStructure',
+          'keyMetrics',
+          'unfairAdvantage',
+          'strategicDirectionSummary',
+        ],
       },
+      fallback: {},
     });
 
-    const parsed = parseGeminiJson(response.text, {});
     res.json(parsed);
   } catch (err) {
     handleApiError(res, err);
@@ -1446,8 +1711,12 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const mapSummary = formatMindMapHierarchy(Array.isArray(nodes) ? nodes.slice(0, 35) : []);
+    const mapSummary = Array.isArray(nodes)
+      ? nodes
+          .slice(0, 35)
+          .map((n: { label: string; category: string; details?: string }) => `- [${n.category}] ${n.label}${n.details ? `: ${n.details}` : ''}`)
+          .join('\n')
+      : 'None yet';
 
     const reportSummary = validationReport
       ? `Validation Verdict: ${validationReport.verdict} (${validationReport.overallScore}/100) — ${validationReport.verdictHeadline}`
@@ -1457,7 +1726,7 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
       ? `Lean Canvas UVP: ${leanCanvas.uniqueValueProposition || 'N/A'} | Unfair Advantage: ${leanCanvas.unfairAdvantage || 'N/A'}`
       : 'Lean Canvas not generated yet.';
 
-    const systemInstruction = `You are BranchOut Gemini Strategist, a practical, candid startup advisor interacting directly with a founder.
+    const systemInstruction = `You are BranchOut AI Strategist, a practical, candid startup advisor interacting directly with a founder.
 Always ground every answer in the founder's specific skills, experience, passion, and constraints combined with their business idea.
 
 ${formatLanguageDirective(language)}
@@ -1489,53 +1758,49 @@ Also suggest 1-3 concrete Mind Map branches ("suggestedBranches") that the user 
           )
           .slice(-16)
           .map((m: { role: 'user' | 'model'; text: string }) => ({
-            role: m.role,
-            parts: [{ text: m.text.slice(0, 4000) }],
+            role: (m.role === 'model' ? 'assistant' : 'user') as 'user' | 'assistant',
+            content: m.text.slice(0, 4000),
           }))
       : [];
 
-    const chat = ai.chats.create({
-      model: 'gemini-4-hydrogen',
-      history: formattedHistory,
-      config: {
-        systemInstruction,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            reply: { type: Type.STRING },
-            suggestedBranches: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  label: { type: Type.STRING },
-                  details: { type: Type.STRING },
-                  category: {
-                    type: Type.STRING,
-                    enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
-                  },
-                },
-                required: ['label', 'details', 'category'],
-              },
-            },
-          },
-          required: ['reply', 'suggestedBranches'],
-        },
-      },
-    });
-
-    const response = await chat.sendMessage({
-      message: message.trim().slice(0, 4000),
-    });
-
-    const parsed = parseGeminiJson<{
+    const parsed = await generateStructuredJson<{
       reply: string;
       suggestedBranches: { label: string; details: string; category: string }[];
-    }>(response.text, {
-      reply: response.text || 'Unable to generate a response.',
-      suggestedBranches: [],
+    }>({
+      prompt: message.trim().slice(0, 4000),
+      systemInstruction,
+      history: formattedHistory,
+      thinkingLevel: ThinkingLevel.LOW,
+      schemaDescription: `{
+  "reply": "string",
+  "suggestedBranches": [{ "label": "string", "details": "string", "category": "strategy|channel|monetization|risk|pivot|skill_leverage" }]
+}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          reply: { type: Type.STRING },
+          suggestedBranches: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                label: { type: Type.STRING },
+                details: { type: Type.STRING },
+                category: {
+                  type: Type.STRING,
+                  enum: ['strategy', 'channel', 'monetization', 'risk', 'pivot', 'skill_leverage'],
+                },
+              },
+              required: ['label', 'details', 'category'],
+            },
+          },
+        },
+        required: ['reply', 'suggestedBranches'],
+      },
+      fallback: {
+        reply: 'Unable to generate a response.',
+        suggestedBranches: [],
+      },
     });
 
     res.json({
@@ -1550,13 +1815,39 @@ Also suggest 1-3 concrete Mind Map branches ("suggestedBranches") that the user 
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
+  const server = http.createServer(app);
 
   if (!isProd) {
+    const enableHmr =
+      process.env.ENABLE_HMR === 'true' && process.env.DISABLE_HMR !== 'true';
+    if (!enableHmr) {
+      process.env.DISABLE_HMR = 'true';
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: enableHmr ? { server } : false,
+        hmr: enableHmr ? { server } : false,
+        watch: enableHmr ? {} : null,
+      },
       appType: 'spa',
     });
+    if (!enableHmr) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed) return next();
+          const code = transformed.code
+            .replace(/await\s+wsTransport\.connect\([^)]*\);/g, 'return;')
+            .replace(/await\s+wsTransport\.disconnect\(\);/g, 'return;')
+            .replace(/wsTransport\.send\([^)]*\);/g, 'return;');
+          res.status(200).type('application/javascript').send(code);
+        } catch (err) {
+          next(err);
+        }
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -1566,7 +1857,7 @@ async function startServer() {
     });
   }
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, '0.0.0.0', () => {
     const meta = getDatabaseMeta();
     console.log(
       `BranchOut server listening on http://0.0.0.0:${PORT} (DB: ${meta.dbFileName}, schema v${meta.schemaVersion})`

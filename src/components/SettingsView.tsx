@@ -10,6 +10,7 @@ import {
   LogOut,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Sliders,
   Smartphone,
   Sparkles,
@@ -29,6 +30,7 @@ import type {
   IdeaRecord,
   NamedFounderProfile,
 } from '../types';
+import { AdminAiSettingsCard, AdminUserManagementCard } from './AdminSettingsPanels';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PWAInstallButton } from './PWAControls';
 import { useToast } from './ToastContext';
@@ -220,12 +222,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {user.name.slice(0, 2).toUpperCase()}
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-xs text-slate-500">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <User className="w-3.5 h-3.5" />
               <span>{t.settings.signedInAccount}</span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                  user.role === 'admin'
+                    ? 'bg-blue-50 text-blue-700 border border-blue-200'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {user.role === 'admin' && <ShieldCheck className="w-3 h-3" />}
+                {user.role === 'admin'
+                  ? t.settings.localAdminBadge
+                  : t.settings.standardUserBadge}
+              </span>
             </div>
             <p className="text-base font-semibold text-slate-900 truncate">{user.name}</p>
-            <p className="text-xs text-slate-500 truncate">{user.email}</p>
+            <p className="text-xs font-mono text-slate-500 truncate">@{user.username}</p>
           </div>
         </div>
 
@@ -251,6 +265,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
       </section>
+
+      {user.role === 'admin' && (
+        <>
+          <AdminAiSettingsCard />
+          <AdminUserManagementCard currentUser={user} />
+        </>
+      )}
 
       {/* Language Selector */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4">

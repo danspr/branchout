@@ -1,5 +1,7 @@
 import { loadCachedLanguage } from './storage';
 import type {
+  AdminUserSummary,
+  AiProviderMode,
   AppLanguage,
   AppPreferences,
   AuthUser,
@@ -8,12 +10,15 @@ import type {
   IdeaChatSuggestedBranch,
   IdeaRecord,
   LeanCanvasModel,
+  MaskedAiSystemConfig,
   MindMapNode,
   NamedFounderProfile,
   NodeCategory,
+  PublicAiStatus,
   QuestionCategory,
   RequiredSkillCategory,
   RequiredSkillItem,
+  UserRole,
   ValidationQuestion,
   ValidationReport,
 } from './types';
@@ -79,19 +84,26 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 
 // ==================== Authentication APIs ====================
 
-export async function registerAccount(params: {
+export async function fetchBootstrapStatus(): Promise<{
+  hasAdmin: boolean;
+  userCount: number;
+}> {
+  return requestJson('/api/auth/bootstrap-status', { method: 'GET' });
+}
+
+export async function setupFirstAdmin(params: {
   name: string;
-  email: string;
+  username: string;
   password: string;
 }): Promise<{ token: string; user: AuthUser }> {
-  return requestJson('/api/auth/register', {
+  return requestJson('/api/auth/setup-admin', {
     method: 'POST',
     body: JSON.stringify(params),
   });
 }
 
 export async function loginAccount(params: {
-  email: string;
+  username: string;
   password: string;
 }): Promise<{ token: string; user: AuthUser }> {
   return requestJson('/api/auth/login', {
@@ -104,8 +116,97 @@ export async function logoutAccount(): Promise<void> {
   await requestJson('/api/auth/logout', { method: 'POST' });
 }
 
-export async function fetchCurrentUser(): Promise<{ user: AuthUser }> {
+export async function fetchCurrentUser(): Promise<{
+  user: AuthUser;
+  aiStatus?: PublicAiStatus;
+}> {
   return requestJson('/api/auth/me', { method: 'GET' });
+}
+
+// ==================== Local Admin: User & AI Configuration APIs ====================
+
+export async function fetchAdminUsers(): Promise<{ users: AdminUserSummary[] }> {
+  return requestJson('/api/admin/users', { method: 'GET' });
+}
+
+export async function createAdminUser(params: {
+  name: string;
+  username: string;
+  password: string;
+  role: UserRole;
+}): Promise<{ user: AdminUserSummary }> {
+  return requestJson('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function updateAdminUser(
+  userId: string,
+  params: {
+    name?: string;
+    role?: UserRole;
+    password?: string;
+  }
+): Promise<{ user: AdminUserSummary }> {
+  return requestJson(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function deleteAdminUser(userId: string): Promise<{ deleted: boolean }> {
+  return requestJson(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchAdminAiSettings(): Promise<{
+  config: MaskedAiSystemConfig;
+  publicStatus: PublicAiStatus;
+}> {
+  return requestJson('/api/admin/ai-settings', { method: 'GET' });
+}
+
+export async function saveAdminAiSettings(params: {
+  provider?: AiProviderMode;
+  geminiApiKey?: string;
+  clearGeminiApiKey?: boolean;
+  geminiModel?: string;
+  nineRouterBaseUrl?: string;
+  nineRouterApiKey?: string;
+  clearNineRouterApiKey?: boolean;
+  nineRouterModel?: string;
+}): Promise<{
+  config: MaskedAiSystemConfig;
+  publicStatus: PublicAiStatus;
+}> {
+  return requestJson('/api/admin/ai-settings', {
+    method: 'PUT',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function testAdminAiSettings(params: {
+  provider: AiProviderMode;
+  geminiApiKey?: string;
+  geminiModel?: string;
+  nineRouterBaseUrl?: string;
+  nineRouterApiKey?: string;
+  nineRouterModel?: string;
+  verifyCompletion?: boolean;
+}): Promise<{
+  ok: boolean;
+  provider: AiProviderMode;
+  baseUrl?: string;
+  models?: string[];
+  model?: string;
+  sample?: string;
+}> {
+  return requestJson('/api/admin/ai-settings/test', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
 }
 
 // ==================== SQLite Workspace Persistence ====================
