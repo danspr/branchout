@@ -31,6 +31,7 @@ import type {
   NamedFounderProfile,
 } from '../types';
 import { AdminAiSettingsCard, AdminUserManagementCard } from './AdminSettingsPanels';
+import { useAiTasks } from './AiTaskContext';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PWAInstallButton } from './PWAControls';
 import { useToast } from './ToastContext';
@@ -65,6 +66,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const { t } = useI18n();
   const { notify } = useToast();
+  const { hasAnyActiveTask } = useAiTasks();
   const [draftPrefs, setDraftPrefs] = useState<AppPreferences>(preferences);
   const [syncAction, setSyncAction] = useState<'disk' | 'export' | 'merge' | 'replace' | null>(
     null
@@ -492,6 +494,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </span>
         </div>
 
+        {hasAnyActiveTask && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50/75 px-3.5 py-2.5 flex items-center gap-2 text-xs text-blue-950">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 shrink-0" />
+            <span>{t.backgroundAi.settingsImportLocked}</span>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           <button
             type="button"
@@ -527,7 +536,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <button
             type="button"
-            disabled={syncAction !== null}
+            disabled={syncAction !== null || hasAnyActiveTask}
             onClick={() => mergeFileRef.current?.click()}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 transition-colors min-h-[44px]"
           >
@@ -543,7 +552,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           <button
             type="button"
-            disabled={syncAction !== null}
+            disabled={syncAction !== null || hasAnyActiveTask}
             onClick={() => replaceFileRef.current?.click()}
             className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50/70 px-3.5 py-2.5 text-xs font-medium text-amber-900 hover:bg-amber-100/70 disabled:opacity-50 transition-colors min-h-[44px]"
           >

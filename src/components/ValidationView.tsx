@@ -20,16 +20,14 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { applyPivotToIdea, compileValidationReport, generateValidationQuestions } from '../api';
 import { useI18n } from '../i18n';
-import { createId, createNewIdeaRecord, layoutChildNodes } from '../storage';
 import type {
   FounderProfile,
   IdeaRecord,
-  RequiredSkillItem,
   UserPreference,
   VerdictType,
 } from '../types';
+import { useAiTasks } from './AiTaskContext';
 import { InfoButton } from './InfoButton';
 import { RequiredSkillsPanel } from './RequiredSkillsPanel';
 import { useToast } from './ToastContext';
@@ -73,17 +71,22 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
   idea,
   founderProfile,
   onUpdateIdea,
-  onCreatePivotedIdea,
-  onPivotAppliedNavigate,
   onNewIdea,
   onBackHome,
   onProceedToCanvas,
 }) => {
   const { lang, t } = useI18n();
   const { notify } = useToast();
-  const [loadingQuestions, setLoadingQuestions] = useState(false);
-  const [loadingReport, setLoadingReport] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    getTaskForIdea,
+    errorsByIdea,
+    clearIdeaError,
+    validationSubViewRequest,
+    runGenerateValidationQuestions,
+    runCompileValidationReport,
+    runApplyPivot,
+  } = useAiTasks();
+
   const [activeSubView, setActiveSubView] = useState<'skills' | 'qa' | 'report'>(
     idea?.validationReport ? 'report' : 'skills'
   );
@@ -98,9 +101,19 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
   // Pivot execution modal & Lean Canvas confirmation prompt state
   const [showPivotModal, setShowPivotModal] = useState(false);
   const [pivotDirection, setPivotDirection] = useState('');
-  const [pivotLoadingMode, setPivotLoadingMode] = useState<'new' | 'update' | null>(null);
-  const [pivotError, setPivotError] = useState<string | null>(null);
   const [showCanvasPromptModal, setShowCanvasPromptModal] = useState(false);
+
+  const activeTask = idea ? getTaskForIdea(idea.id) : null;
+  const isBusy = Boolean(activeTask);
+  const loadingQuestions = activeTask?.kind === 'validation-questions';
+  const loadingReport = activeTask?.kind === 'compile-report';
+  const error = idea ? errorsByIdea[idea.id] ?? null : null;
+
+  useEffect(() => {
+    if (idea && validationSubViewRequest && validationSubViewRequest.ideaId === idea.id) {
+      setActiveSubView(validationSubViewRequest.subView);
+    }
+  }, [idea?.id, validationSubViewRequest]);
 
   useEffect(() => {
     if (!idea) return;
@@ -145,47 +158,21 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
   const skillsDoneCount = requiredSkills.filter((s) => s.userCompleted).length;
   const report = idea.validationReport;
 
-  const handleGenerateQuestions = async () => {
-    setError(null);
-    setLoadingQuestions(true);
-    try {
-      const res = await generateValidationQuestions({
-        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
-        founderProfile,
-        nodes: idea.mindMap.nodes,
-        requiredSkills,
-        existingQuestions: questions,
-        language: lang,
-      });
-
-      const newQuestions = res.questions.map((q) => ({
-        id: createId('q'),
-        question: q.question,
-        rationale: q.rationale,
-        category: q.category,
-        suggestedOptions: q.suggestedOptions || [],
-        answer: '',
-      }));
-
-      onUpdateIdea({
-        ...idea,
-        updatedAt: new Date().toISOString(),
-        qaSession: {
-          questions: [...questions, ...newQuestions],
-        },
-      });
-      setActiveSubView('qa');
-      notify(t.toast.questionsGenerated);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to generate validation questions.';
-      setError(msg);
-      notify(msg, 'error');
-    } finally {
-      setLoadingQuestions(false);
+  const handleGenerateQuestions = () => {
+    if (isBusy) return;
+    clearIdeaError(idea.id);
+    const started = runGenerateValidationQuestions({
+      idea,
+      founderProfile,
+      lang,
+    });
+    if (started) {
+      notify(t.backgroundAi.startedNotice, 'info');
     }
   };
 
   const handleSaveAnswer = (questionId: string, answerText: string) => {
+    if (isBusy) return;
     onUpdateIdea({
       ...idea,
       updatedAt: new Date().toISOString(),
@@ -198,52 +185,35 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
   };
 
   const openMobileAnswerModal = (questionId: string, currentAnswer: string) => {
+    if (isBusy) return;
     setEditingQuestionId(questionId);
     setModalAnswerDraft(currentAnswer);
   };
 
   const handleSaveModalAnswer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingQuestion) return;
+    if (!editingQuestion || isBusy) return;
     handleSaveAnswer(editingQuestion.id, modalAnswerDraft);
     setEditingQuestionId(null);
     setModalAnswerDraft('');
   };
 
-  const handleCompileReport = async () => {
-    setError(null);
-    setLoadingReport(true);
-    try {
-      const res = await compileValidationReport({
-        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
-        founderProfile,
-        nodes: idea.mindMap.nodes,
-        requiredSkills,
-        questions,
-        language: lang,
-      });
-
-      onUpdateIdea({
-        ...idea,
-        updatedAt: new Date().toISOString(),
-        validationReport: {
-          ...res,
-          generatedAt: new Date().toISOString(),
-        },
-      });
-      setActiveSubView('report');
-      notify(t.toast.reportCompiled);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to compile validation report.';
-      setError(msg);
-      notify(msg, 'error');
-    } finally {
-      setLoadingReport(false);
+  const handleCompileReport = () => {
+    if (isBusy) return;
+    clearIdeaError(idea.id);
+    const started = runCompileValidationReport({
+      idea,
+      founderProfile,
+      lang,
+    });
+    if (started) {
+      notify(t.backgroundAi.startedNotice, 'info');
     }
   };
 
   const openPivotModal = () => {
-    setPivotError(null);
+    if (isBusy) return;
+    clearIdeaError(idea.id);
     if (!pivotDirection.trim() && report?.pivotRecommendations?.length) {
       setPivotDirection(report.pivotRecommendations[0]);
     }
@@ -251,6 +221,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
   };
 
   const handleSetPreference = (pref: UserPreference) => {
+    if (isBusy) return;
     onUpdateIdea({
       ...idea,
       userPreference: pref,
@@ -275,107 +246,21 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
     onProceedToCanvas();
   };
 
-  const handleExecutePivot = async (mode: 'new' | 'update') => {
+  const handleExecutePivot = (mode: 'new' | 'update') => {
+    if (isBusy) return;
     const direction = pivotDirection.trim();
     if (!direction) return;
-    setPivotError(null);
-    setPivotLoadingMode(mode);
-    try {
-      const res = await applyPivotToIdea({
-        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
-        founderProfile,
-        nodes: idea.mindMap.nodes,
-        requiredSkills,
-        questions,
-        validationReport: report,
-        pivotDirection: direction,
-        language: lang,
-      });
-
-      const baseRecord = createNewIdeaRecord({
-        title: res.title || `${idea.title} (Pivot)`,
-        summary: res.summary || idea.summary,
-        targetMarket: res.targetMarket || idea.targetMarket,
-        profileContext: idea.profileContext ?? null,
-      });
-
-      const rootNode = baseRecord.mindMap.nodes[0];
-      const { addedNodes, addedEdges } = layoutChildNodes(
-        rootNode,
-        baseRecord.mindMap.nodes,
-        (res.nodes || []).map((n) => ({ ...n, aiGenerated: true }))
-      );
-
-      const newRequiredSkills: RequiredSkillItem[] = (res.requiredSkills || []).map((s) => ({
-        id: createId('req'),
-        skill: s.skill,
-        category: s.category,
-        importance: s.importance,
-        whyNeeded: s.whyNeeded,
-        matchedWithProfile: s.matchedWithProfile,
-        userCompleted: Boolean(s.matchedWithProfile),
-      }));
-
-      const newQuestions = (res.questions || []).map((q) => ({
-        id: createId('q'),
-        question: q.question,
-        rationale: q.rationale,
-        category: q.category,
-        suggestedOptions: q.suggestedOptions || [],
-        answer: '',
-      }));
-
-      const pivotNote = res.pivotRationale
-        ? `${res.pivotRationale}${report ? ` (Prior score: ${report.overallScore}/100)` : ''}`
-        : direction;
-
-      if (mode === 'new' && onCreatePivotedIdea) {
-        const newPivotedIdea: IdeaRecord = {
-          ...baseRecord,
-          userNotes: pivotNote,
-          requiredSkills: newRequiredSkills,
-          mindMap: {
-            nodes: [...baseRecord.mindMap.nodes, ...addedNodes],
-            edges: [...baseRecord.mindMap.edges, ...addedEdges],
-          },
-          qaSession: {
-            questions: newQuestions,
-          },
-        };
-        await onCreatePivotedIdea(newPivotedIdea);
-        setShowPivotModal(false);
-        notify(t.toast.pivotIdeaCreated);
-      } else {
-        const updatedIdea: IdeaRecord = {
-          ...idea,
-          title: baseRecord.title,
-          summary: baseRecord.summary,
-          targetMarket: baseRecord.targetMarket,
-          updatedAt: new Date().toISOString(),
-          userPreference: 'unmarked',
-          userNotes: idea.userNotes.trim() ? `${pivotNote}\n\n---\n${idea.userNotes}` : pivotNote,
-          requiredSkills: newRequiredSkills,
-          mindMap: {
-            nodes: [...baseRecord.mindMap.nodes, ...addedNodes],
-            edges: [...baseRecord.mindMap.edges, ...addedEdges],
-          },
-          qaSession: {
-            questions: newQuestions,
-          },
-          validationReport: null,
-          leanCanvas: null,
-        };
-        onUpdateIdea(updatedIdea);
-        setShowPivotModal(false);
-        notify(t.toast.pivotIdeaUpdated);
-        onPivotAppliedNavigate?.();
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to apply pivot.';
-      setPivotError(msg);
-      notify(msg, 'error');
-    } finally {
-      setPivotLoadingMode(null);
+    clearIdeaError(idea.id);
+    const started = runApplyPivot({
+      idea,
+      founderProfile,
+      pivotDirection: direction,
+      mode,
+      lang,
+    });
+    setShowPivotModal(false);
+    if (started) {
+      notify(t.backgroundAi.startedNotice, 'info');
     }
   };
 
@@ -445,7 +330,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
 
           <button
             type="button"
-            disabled={loadingReport}
+            disabled={isBusy}
             onClick={handleCompileReport}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 min-h-[44px] sm:min-h-[40px]"
           >
@@ -463,6 +348,18 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
           </button>
         </div>
       </div>
+
+      {isBusy && activeTask && (
+        <div className="mt-6 rounded-xl border border-blue-200 bg-blue-50/75 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-blue-950">
+          <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="font-semibold">{t.backgroundAi.taskLabels[activeTask.kind]}</p>
+            <p className="text-xs text-blue-900/85 mt-0.5 leading-relaxed">
+              {t.backgroundAi.actionsLockedNotice}
+            </p>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4 flex items-start gap-3 text-sm text-red-800">
@@ -516,7 +413,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
             </div>
             <button
               type="button"
-              disabled={loadingQuestions}
+              disabled={isBusy}
               onClick={handleGenerateQuestions}
               className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
             >
@@ -547,7 +444,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               </p>
               <button
                 type="button"
-                disabled={loadingQuestions}
+                disabled={isBusy}
                 onClick={handleGenerateQuestions}
                 className="mt-5 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 transition-colors min-h-[44px]"
               >
@@ -570,8 +467,9 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                     <button
                       key={q.id}
                       type="button"
+                      disabled={isBusy}
                       onClick={() => openMobileAnswerModal(q.id, q.answer)}
-                      className="w-full text-left rounded-2xl border border-slate-200 bg-white p-4 active:scale-[0.98] transition-all flex items-start justify-between gap-3"
+                      className="w-full text-left rounded-2xl border border-slate-200 bg-white p-4 active:scale-[0.98] disabled:opacity-60 transition-all flex items-start justify-between gap-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
@@ -637,10 +535,11 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                             <button
                               key={opt}
                               type="button"
+                              disabled={isBusy}
                               onClick={() =>
                                 setDraftAnswers((prev) => ({ ...prev, [q.id]: opt }))
                               }
-                              className={`rounded-lg border px-3 py-2 text-xs text-left transition-colors min-h-[40px] ${
+                              className={`rounded-lg border px-3 py-2 text-xs text-left transition-colors min-h-[40px] disabled:opacity-50 ${
                                 draftValue === opt
                                   ? 'border-blue-600 bg-blue-50 text-blue-900 font-medium'
                                   : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -654,12 +553,13 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
 
                       <textarea
                         rows={2}
+                        disabled={isBusy}
                         value={draftValue}
                         onChange={(e) =>
                           setDraftAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
                         }
                         placeholder={t.validation.answerPlaceholder}
-                        className="mt-3 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none leading-relaxed"
+                        className="mt-3 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none leading-relaxed disabled:bg-slate-50 disabled:opacity-60"
                       />
 
                       <div className="mt-3 flex items-center justify-between gap-2">
@@ -668,7 +568,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                         </span>
                         <button
                           type="button"
-                          disabled={!isChanged}
+                          disabled={isBusy || !isChanged}
                           onClick={() => handleSaveAnswer(q.id, draftValue)}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-45 transition-colors min-h-[38px]"
                         >
@@ -684,17 +584,21 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
                 <button
                   type="button"
-                  disabled={loadingQuestions}
+                  disabled={isBusy}
                   onClick={handleGenerateQuestions}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors min-h-[44px]"
+                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors min-h-[44px]"
                 >
-                  <MessageSquarePlus className="w-4 h-4" />
+                  {loadingQuestions ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                  ) : (
+                    <MessageSquarePlus className="w-4 h-4" />
+                  )}
                   <span>{t.validation.askFourMore}</span>
                 </button>
 
                 <button
                   type="button"
-                  disabled={loadingReport}
+                  disabled={isBusy}
                   onClick={handleCompileReport}
                   className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors min-h-[44px]"
                 >
@@ -725,9 +629,9 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               </p>
               <button
                 type="button"
-                disabled={loadingReport}
+                disabled={isBusy}
                 onClick={handleCompileReport}
-                className="mt-5 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors min-h-[44px]"
+                className="mt-5 inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors min-h-[44px]"
               >
                 {loadingReport ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -777,8 +681,9 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                     <div className="grid grid-cols-3 sm:inline-flex items-center gap-1.5 w-full sm:w-auto">
                       <button
                         type="button"
+                        disabled={isBusy}
                         onClick={() => handleSetPreference('works')}
-                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] disabled:opacity-50 ${
                           idea.userPreference === 'works'
                             ? 'bg-emerald-600 text-white'
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -789,8 +694,9 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                       </button>
                       <button
                         type="button"
+                        disabled={isBusy}
                         onClick={() => handleSetPreference('pivot')}
-                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] disabled:opacity-50 ${
                           idea.userPreference === 'pivot'
                             ? 'bg-amber-600 text-white'
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -800,8 +706,9 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                       </button>
                       <button
                         type="button"
+                        disabled={isBusy}
                         onClick={() => handleSetPreference('not_viable')}
-                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] ${
+                        className={`inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors min-h-[44px] sm:min-h-[36px] disabled:opacity-50 ${
                           idea.userPreference === 'not_viable'
                             ? 'bg-red-600 text-white'
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -986,8 +893,9 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
                   <button
                     type="button"
+                    disabled={isBusy}
                     onClick={openPivotModal}
-                    className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap shrink-0 min-h-[44px] ${
+                    className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-3 text-sm font-medium transition-colors whitespace-nowrap shrink-0 min-h-[44px] disabled:opacity-50 ${
                       report.verdict !== 'WORKS' || idea.userPreference === 'pivot'
                         ? 'bg-amber-600 text-white hover:bg-amber-700'
                         : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
@@ -1100,7 +1008,8 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               <button
                 type="submit"
                 form="answer-question-form"
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 active:scale-[0.98] transition-all min-h-[48px] md:min-h-[42px]"
+                disabled={isBusy}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 active:scale-[0.98] transition-all min-h-[48px] md:min-h-[42px]"
               >
                 <Check className="w-4 h-4 shrink-0" />
                 <span>{t.validation.saveAnswer}</span>
@@ -1110,7 +1019,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
         </div>
       )}
 
-      {/* Pivot Execution Modal (Create New Idea vs Update Existing Idea comprehensively) */}
+      {/* Pivot Execution Modal (Create New Idea vs Update Existing Idea comprehensively in background) */}
       {showPivotModal && (
         <div
           className="fixed inset-0 z-50 flex items-stretch md:items-center justify-center bg-slate-950/50 backdrop-blur-xs md:p-4"
@@ -1118,7 +1027,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
           aria-modal="true"
           aria-label={t.validation.pivotModalTitle}
           onClick={(e) => {
-            if (e.target === e.currentTarget && !pivotLoadingMode) setShowPivotModal(false);
+            if (e.target === e.currentTarget) setShowPivotModal(false);
           }}
         >
           <div className="w-full h-dvh md:h-auto md:max-w-2xl md:max-h-[90dvh] bg-white md:rounded-2xl md:border md:border-slate-200 md:shadow-2xl flex flex-col">
@@ -1133,9 +1042,8 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
               </div>
               <button
                 type="button"
-                disabled={!!pivotLoadingMode}
                 onClick={() => setShowPivotModal(false)}
-                className="p-2 -mr-2 text-slate-400 hover:text-slate-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0 disabled:opacity-40"
+                className="p-2 -mr-2 text-slate-400 hover:text-slate-700 rounded-lg min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
                 aria-label={t.common.cancel}
               >
                 <X className="w-5 h-5" />
@@ -1143,12 +1051,6 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto overscroll-contain p-5 sm:p-6 space-y-4">
-              {pivotError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs sm:text-sm text-red-800">
-                  {pivotError}
-                </div>
-              )}
-
               {report && report.pivotRecommendations.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-slate-700">
@@ -1161,9 +1063,9 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                         <button
                           key={idx}
                           type="button"
-                          disabled={!!pivotLoadingMode}
+                          disabled={isBusy}
                           onClick={() => setPivotDirection(rec)}
-                          className={`w-full text-left rounded-xl border p-3 text-xs sm:text-sm transition-colors flex items-start gap-2.5 ${
+                          className={`w-full text-left rounded-xl border p-3 text-xs sm:text-sm transition-colors flex items-start gap-2.5 disabled:opacity-50 ${
                             active
                               ? 'border-amber-500 bg-amber-50/70 text-slate-900 font-medium'
                               : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
@@ -1190,7 +1092,7 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                 <textarea
                   id="pivot-direction-input"
                   rows={3}
-                  disabled={!!pivotLoadingMode}
+                  disabled={isBusy}
                   value={pivotDirection}
                   onChange={(e) => setPivotDirection(e.target.value)}
                   placeholder={t.validation.pivotCustomPlaceholder}
@@ -1198,47 +1100,30 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
                 />
               </div>
 
-              {pivotLoadingMode && (
-                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 flex items-center gap-2.5 text-xs sm:text-sm text-blue-900">
-                  <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
-                  <span>{t.validation.pivotApplying}</span>
-                </div>
-              )}
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                {onCreatePivotedIdea && (
-                  <button
-                    type="button"
-                    disabled={!!pivotLoadingMode || !pivotDirection.trim()}
-                    onClick={() => handleExecutePivot('new')}
-                    className="rounded-xl border border-blue-200 bg-blue-50/60 hover:bg-blue-100/70 p-4 text-left transition-colors disabled:opacity-50 space-y-1.5"
-                  >
-                    <div className="flex items-center gap-2 text-sm font-bold text-blue-950">
-                      {pivotLoadingMode === 'new' ? (
-                        <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
-                      ) : (
-                        <Plus className="w-4 h-4 text-blue-600 shrink-0" />
-                      )}
-                      <span>{t.validation.pivotCreateNewTitle}</span>
-                    </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      {t.validation.pivotCreateNewDesc}
-                    </p>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={isBusy || !pivotDirection.trim()}
+                  onClick={() => handleExecutePivot('new')}
+                  className="rounded-xl border border-blue-200 bg-blue-50/60 hover:bg-blue-100/70 p-4 text-left transition-colors disabled:opacity-50 space-y-1.5"
+                >
+                  <div className="flex items-center gap-2 text-sm font-bold text-blue-950">
+                    <Plus className="w-4 h-4 text-blue-600 shrink-0" />
+                    <span>{t.validation.pivotCreateNewTitle}</span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {t.validation.pivotCreateNewDesc}
+                  </p>
+                </button>
 
                 <button
                   type="button"
-                  disabled={!!pivotLoadingMode || !pivotDirection.trim()}
+                  disabled={isBusy || !pivotDirection.trim()}
                   onClick={() => handleExecutePivot('update')}
                   className="rounded-xl border border-amber-200 bg-amber-50/60 hover:bg-amber-100/70 p-4 text-left transition-colors disabled:opacity-50 space-y-1.5"
                 >
                   <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
-                    {pivotLoadingMode === 'update' ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-amber-600 shrink-0" />
-                    ) : (
-                      <RefreshCw className="w-4 h-4 text-amber-600 shrink-0" />
-                    )}
+                    <RefreshCw className="w-4 h-4 text-amber-600 shrink-0" />
                     <span>{t.validation.pivotUpdateExistingTitle}</span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">
@@ -1251,9 +1136,8 @@ export const ValidationView: React.FC<ValidationViewProps> = ({
             <div className="px-5 pt-3 pb-safe-footer border-t border-slate-100 bg-white flex items-center justify-end shrink-0">
               <button
                 type="button"
-                disabled={!!pivotLoadingMode}
                 onClick={() => setShowPivotModal(false)}
-                className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[44px] disabled:opacity-50"
+                className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[44px]"
               >
                 {t.common.cancel}
               </button>

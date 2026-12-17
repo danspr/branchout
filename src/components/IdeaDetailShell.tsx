@@ -4,6 +4,7 @@ import {
   ClipboardCheck,
   Layers,
   LayoutGrid,
+  Loader2,
   MessageSquare,
   Network,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import type {
   IdeaRecord,
   NamedFounderProfile,
 } from '../types';
+import { useAiTasks } from './AiTaskContext';
 import { GeminiChatPanel } from './GeminiChatPanel';
 import { InfoButton } from './InfoButton';
 import { IdeaProfilePickerModal } from './IdeaProfilePickerModal';
@@ -48,9 +50,12 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
   onOpenProfileBuilder,
 }) => {
   const { lang, t } = useI18n();
+  const { getTaskForIdea } = useAiTasks();
   const [profileSheetOpen, setProfileSheetOpen] = useState(false);
   const [confirmedWeakCanvasKey, setConfirmedWeakCanvasKey] = useState<string | null>(null);
   const currentWeakCanvasKey = `${idea.id}:${idea.validationReport?.generatedAt ?? 'none'}:${idea.userPreference ?? 'none'}`;
+  const activeTask = getTaskForIdea(idea.id);
+  const isBusy = Boolean(activeTask);
 
   const { founderProfile, contextLabel, matchedProfiles } = useMemo(
     () =>
@@ -141,6 +146,7 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
           </p>
           {menuItems.map((item) => {
             const isActive = activeSection === item.id;
+            const isTaskSection = activeTask?.section === item.id;
             return (
               <button
                 key={item.id}
@@ -154,7 +160,11 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
               >
                 <span className="inline-flex items-center gap-2.5 min-w-0">
                   <span className={isActive ? 'text-blue-300' : 'text-slate-400'}>
-                    {item.icon}
+                    {isTaskSection ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-500" />
+                    ) : (
+                      item.icon
+                    )}
                   </span>
                   <span className="truncate">{item.label}</span>
                 </span>
@@ -180,8 +190,9 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
               </span>
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => setProfileSheetOpen(true)}
-                className="text-[11px] font-semibold text-blue-600 hover:text-blue-700"
+                className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 disabled:opacity-45"
               >
                 {t.ideaShell.switchBtn}
               </button>
@@ -250,8 +261,9 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
           </div>
           <button
             type="button"
+            disabled={isBusy}
             onClick={() => setProfileSheetOpen(true)}
-            className="text-xs font-semibold text-blue-600 hover:text-blue-700 px-2.5 py-1 rounded-lg bg-white border border-slate-200 shrink-0 min-h-[34px] active:scale-[0.97] transition-all"
+            className="text-xs font-semibold text-blue-600 hover:text-blue-700 disabled:opacity-45 px-2.5 py-1 rounded-lg bg-white border border-slate-200 shrink-0 min-h-[34px] active:scale-[0.97] transition-all"
           >
             {t.ideaShell.switchBtn}
           </button>
@@ -327,6 +339,7 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
 
           {menuItems.map((item) => {
             const isActive = activeSection === item.id;
+            const isTaskSection = activeTask?.section === item.id;
             return (
               <button
                 key={item.id}
@@ -336,7 +349,11 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
                   isActive ? 'text-blue-600' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                {item.icon}
+                {isTaskSection ? (
+                  <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                ) : (
+                  item.icon
+                )}
                 <span className="text-[10px] font-medium tracking-tight mt-0.5 truncate max-w-[64px]">
                   {item.id === 'mindmap'
                     ? t.ideaShell.mapTab
@@ -353,7 +370,7 @@ export const IdeaDetailShell: React.FC<IdeaDetailShellProps> = ({
       </nav>
 
       <IdeaProfilePickerModal
-        isOpen={profileSheetOpen}
+        isOpen={profileSheetOpen && !isBusy}
         idea={idea}
         allProfiles={allProfiles}
         strictConstraintsInAi={preferences.strictConstraintsInAi}

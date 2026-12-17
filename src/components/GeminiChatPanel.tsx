@@ -9,7 +9,6 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { sendIdeaChatMessage } from '../api';
 import { useI18n } from '../i18n';
 import { createId, layoutChildNodes } from '../storage';
 import type {
@@ -18,6 +17,7 @@ import type {
   IdeaChatSuggestedBranch,
   IdeaRecord,
 } from '../types';
+import { useAiTasks } from './AiTaskContext';
 import { ConfirmDialog } from './ConfirmDialog';
 import { InfoButton } from './InfoButton';
 import { useToast } from './ToastContext';
@@ -39,11 +39,15 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const { notify } = useToast();
+  const { getTaskForIdea, errorsByIdea, clearIdeaError, runSendChatMessage } = useAiTasks();
   const [input, setInput] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const activeTask = getTaskForIdea(idea.id);
+  const isBusy = Boolean(activeTask);
+  const loading = activeTask?.kind === 'chat';
+  const error = errorsByIdea[idea.id] ?? null;
 
   const messages = idea.chatHistory || [];
 
@@ -51,11 +55,11 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, loading]);
 
-  const handleSend = async (rawText: string) => {
+  const handleSend = (rawText: string) => {
     const trimmed = rawText.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || isBusy) return;
 
-    setError(null);
+    clearIdeaError(idea.id);
     const userMsg: IdeaChatMessage = {
       id: createId('msg'),
       role: 'user',
@@ -70,51 +74,22 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
       updatedAt: new Date().toISOString(),
     });
     setInput('');
-    setLoading(true);
 
-    try {
-      const res = await sendIdeaChatMessage({
-        idea: {
-          title: idea.title,
-          summary: idea.summary,
-          targetMarket: idea.targetMarket,
-        },
-        founderProfile,
-        nodes: idea.mindMap.nodes,
-        requiredSkills: idea.requiredSkills || [],
-        validationReport: idea.validationReport,
-        leanCanvas: idea.leanCanvas,
-        history: messages.map((m) => ({ role: m.role, text: m.text })),
-        message: trimmed,
-        language: lang,
-      });
-
-      const modelMsg: IdeaChatMessage = {
-        id: createId('msg'),
-        role: 'model',
-        text: res.reply,
-        suggestedBranches: res.suggestedBranches || [],
-        createdAt: new Date().toISOString(),
-      };
-
-      onUpdateIdea({
-        ...idea,
-        chatHistory: [...nextHistory, modelMsg],
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach Gemini AI. Check GEMINI_API_KEY configuration.';
-      setError(msg);
-      notify(msg, 'error');
-    } finally {
-      setLoading(false);
+    const started = runSendChatMessage({
+      idea,
+      founderProfile,
+      historyBeforeUserMsg: messages.map((m) => ({ role: m.role, text: m.text })),
+      nextHistoryWithUserMsg: nextHistory,
+      message: trimmed,
+      lang,
+    });
+    if (started) {
+      notify(t.backgroundAi.startedNotice, 'info');
     }
   };
 
   const handleAddBranchToMap = (branch: IdeaChatSuggestedBranch) => {
+    if (isBusy) return;
     const exists = idea.mindMap.nodes.some(
       (n) => n.label.trim().toLowerCase() === branch.label.trim().toLowerCase()
     );
@@ -145,6 +120,7 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
   };
 
   const handleConfirmClearChat = () => {
+    if (isBusy) return;
     onUpdateIdea({
       ...idea,
       chatHistory: [],
@@ -177,14 +153,27 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
         {messages.length > 0 && (
           <button
             type="button"
+            disabled={isBusy}
             onClick={() => setConfirmClearOpen(true)}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 min-h-[44px] sm:min-h-[40px]"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 shrink-0 min-h-[44px] sm:min-h-[40px]"
           >
             <Trash2 className="w-3.5 h-3.5 text-slate-400" />
             <span>{t.chat.clearChat}</span>
           </button>
         )}
       </div>
+
+      {isBusy && activeTask && (
+        <div className="mt-4 rounded-xl border border-blue-200 bg-blue-50/75 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-blue-950">
+          <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="font-semibold">{t.backgroundAi.taskLabels[activeTask.kind]}</p>
+            <p className="text-xs text-blue-900/85 mt-0.5 leading-relaxed">
+              {t.backgroundAi.actionsLockedNotice}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Conversation Area (uses single page scroll, no nested scrollbars) */}
       <div className="flex-1 py-5 space-y-4">
@@ -209,9 +198,9 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
                 <button
                   key={prompt}
                   type="button"
-                  disabled={loading}
+                  disabled={isBusy}
                   onClick={() => handleSend(prompt)}
-                  className="text-left rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs sm:text-sm font-medium text-slate-800 hover:border-blue-400 hover:bg-blue-50/50 active:scale-[0.98] transition-all min-h-[52px]"
+                  className="text-left rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs sm:text-sm font-medium text-slate-800 hover:border-blue-400 hover:bg-blue-50/50 disabled:opacity-50 active:scale-[0.98] transition-all min-h-[52px]"
                 >
                   {prompt}
                 </button>
@@ -284,9 +273,9 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
                                   </div>
                                   <button
                                     type="button"
-                                    disabled={alreadyAdded}
+                                    disabled={alreadyAdded || isBusy}
                                     onClick={() => handleAddBranchToMap(branch)}
-                                    className={`inline-flex items-center justify-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium shrink-0 min-h-[38px] transition-colors ${
+                                    className={`inline-flex items-center justify-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium shrink-0 min-h-[38px] transition-colors disabled:opacity-50 ${
                                       alreadyAdded
                                         ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                         : 'bg-slate-900 text-white hover:bg-slate-800'
@@ -345,15 +334,16 @@ export const GeminiChatPanel: React.FC<GeminiChatPanelProps> = ({
       >
         <input
           type="text"
+          disabled={isBusy}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder={t.chat.inputPlaceholder}
           aria-label={t.chat.strategist}
-          className="flex-1 min-w-0 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none min-h-[44px]"
+          className="flex-1 min-w-0 bg-transparent px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-50 min-h-[44px]"
         />
         <button
           type="submit"
-          disabled={loading || !input.trim()}
+          disabled={isBusy || !input.trim()}
           className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-xs sm:text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 active:scale-[0.98] transition-all shrink-0 min-h-[44px]"
         >
           {loading ? (

@@ -7,7 +7,6 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { generateRequiredSkills } from '../api';
 import { useI18n } from '../i18n';
 import { createId } from '../storage';
 import type {
@@ -16,6 +15,7 @@ import type {
   RequiredSkillCategory,
   RequiredSkillItem,
 } from '../types';
+import { useAiTasks } from './AiTaskContext';
 import { ConfirmDialog } from './ConfirmDialog';
 import { InfoButton } from './InfoButton';
 import { useToast } from './ToastContext';
@@ -43,60 +43,35 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const { notify } = useToast();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { getTaskForIdea, errorsByIdea, clearIdeaError, runGenerateRequiredSkills } = useAiTasks();
   const [newSkillText, setNewSkillText] = useState('');
   const [newSkillCategory, setNewSkillCategory] = useState<RequiredSkillCategory>('Technical');
   const [deleteTarget, setDeleteTarget] = useState<RequiredSkillItem | null>(null);
+
+  const activeTask = getTaskForIdea(idea.id);
+  const isBusy = Boolean(activeTask);
+  const loading = activeTask?.kind === 'required-skills';
+  const error = errorsByIdea[idea.id] ?? null;
 
   const skills = idea.requiredSkills || [];
   const doneCount = skills.filter((s) => s.userCompleted).length;
   const pct = skills.length > 0 ? Math.round((doneCount / skills.length) * 100) : 0;
 
-  const handleGenerate = async () => {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await generateRequiredSkills({
-        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
-        founderProfile,
-        nodes: idea.mindMap.nodes,
-        language: lang,
-      });
-
-      const existingByLower = new Map(
-        skills.map((s) => [s.skill.toLowerCase(), s.userCompleted])
-      );
-
-      const nextSkills: RequiredSkillItem[] = res.requiredSkills.map((item) => {
-        const prevDone = existingByLower.get(item.skill.toLowerCase());
-        return {
-          id: createId('req'),
-          skill: item.skill,
-          category: item.category,
-          importance: item.importance,
-          whyNeeded: item.whyNeeded,
-          matchedWithProfile: item.matchedWithProfile,
-          userCompleted: prevDone !== undefined ? prevDone : Boolean(item.matchedWithProfile),
-        };
-      });
-
-      onUpdateIdea({
-        ...idea,
-        requiredSkills: nextSkills,
-        updatedAt: new Date().toISOString(),
-      });
-      notify(t.toast.reqSkillsGenerated);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to generate required skillset.';
-      setError(msg);
-      notify(msg, 'error');
-    } finally {
-      setLoading(false);
+  const handleGenerate = () => {
+    if (isBusy) return;
+    clearIdeaError(idea.id);
+    const started = runGenerateRequiredSkills({
+      idea,
+      founderProfile,
+      lang,
+    });
+    if (started) {
+      notify(t.backgroundAi.startedNotice, 'info');
     }
   };
 
   const toggleSkillDone = (skillId: string) => {
+    if (isBusy) return;
     onUpdateIdea({
       ...idea,
       requiredSkills: skills.map((s) =>
@@ -109,6 +84,7 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
 
   const handleAddCustom = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isBusy) return;
     const clean = newSkillText.trim();
     if (!clean) return;
     const item: RequiredSkillItem = {
@@ -132,7 +108,7 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
   };
 
   const handleConfirmDeleteSkill = () => {
-    if (!deleteTarget) return;
+    if (!deleteTarget || isBusy) return;
     onUpdateIdea({
       ...idea,
       requiredSkills: skills.filter((s) => s.id !== deleteTarget.id),
@@ -163,7 +139,7 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
 
         <button
           type="button"
-          disabled={loading}
+          disabled={isBusy}
           onClick={handleGenerate}
           className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[44px] sm:min-h-[38px]"
         >
@@ -180,6 +156,18 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
           )}
         </button>
       </div>
+
+      {isBusy && activeTask && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50/75 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-blue-950">
+          <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="font-semibold">{t.backgroundAi.taskLabels[activeTask.kind]}</p>
+            <p className="text-blue-900/85 mt-0.5 leading-relaxed">
+              {t.backgroundAi.actionsLockedNotice}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Progress bar */}
       {skills.length > 0 && (
@@ -218,8 +206,9 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
             >
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => toggleSkillDone(item.id)}
-                className="flex items-start gap-3 text-left flex-1 min-w-0 min-h-[44px]"
+                className="flex items-start gap-3 text-left flex-1 min-w-0 min-h-[44px] disabled:opacity-60 disabled:cursor-not-allowed"
                 aria-pressed={item.userCompleted}
               >
                 <span
@@ -270,8 +259,9 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
 
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => setDeleteTarget(item)}
-                className="p-2 text-slate-400 hover:text-red-600 rounded-md min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0"
+                className="p-2 text-slate-400 hover:text-red-600 rounded-md min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
                 aria-label={item.skill}
               >
                 <Trash2 className="w-4 h-4" />
@@ -285,16 +275,18 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
       <form onSubmit={handleAddCustom} className="flex flex-col sm:flex-row gap-2">
         <input
           type="text"
+          disabled={isBusy}
           value={newSkillText}
           onChange={(e) => setNewSkillText(e.target.value)}
           placeholder={t.skillsPanel.addPlaceholder}
-          className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none min-h-[44px]"
+          className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none disabled:bg-slate-50 disabled:opacity-60 min-h-[44px]"
         />
         <select
+          disabled={isBusy}
           value={newSkillCategory}
           onChange={(e) => setNewSkillCategory(e.target.value as RequiredSkillCategory)}
           aria-label={t.skillsPanel.addSkillBtn}
-          className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700 focus:border-blue-600 focus:outline-none min-h-[44px]"
+          className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-700 focus:border-blue-600 focus:outline-none disabled:bg-slate-50 disabled:opacity-60 min-h-[44px]"
         >
           {SKILL_CATEGORIES.map((c) => (
             <option key={c} value={c}>
@@ -304,7 +296,7 @@ export const RequiredSkillsPanel: React.FC<RequiredSkillsPanelProps> = ({
         </select>
         <button
           type="submit"
-          disabled={!newSkillText.trim()}
+          disabled={isBusy || !newSkillText.trim()}
           className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
         >
           <Plus className="w-3.5 h-3.5" />

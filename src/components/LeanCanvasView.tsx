@@ -12,9 +12,9 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { generateLeanCanvas } from '../api';
 import { useI18n } from '../i18n';
 import type { FounderProfile, IdeaRecord, LeanCanvasModel } from '../types';
+import { useAiTasks } from './AiTaskContext';
 import { InfoButton } from './InfoButton';
 import { useToast } from './ToastContext';
 
@@ -51,8 +51,7 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
 }) => {
   const { lang, t } = useI18n();
   const { notify } = useToast();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { getTaskForIdea, errorsByIdea, clearIdeaError, runGenerateLeanCanvas } = useAiTasks();
   const [refinePrompt, setRefinePrompt] = useState('');
   const [editingBlock, setEditingBlock] = useState<{
     key: AnyBlockKey;
@@ -62,6 +61,11 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
   const [editDraft, setEditDraft] = useState('');
   const [copied, setCopied] = useState(false);
   const [pendingGenerateInstruction, setPendingGenerateInstruction] = useState<string | null | undefined>(undefined);
+
+  const activeTask = idea ? getTaskForIdea(idea.id) : null;
+  const isBusy = Boolean(activeTask);
+  const loading = activeTask?.kind === 'lean-canvas';
+  const error = idea ? errorsByIdea[idea.id] ?? null : null;
 
   if (!idea) {
     return (
@@ -94,41 +98,23 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
       idea.userPreference === 'not_viable'
   );
 
-  const handleGenerate = async (refineInstruction?: string) => {
-    setError(null);
-    setLoading(true);
-    try {
-      const res = await generateLeanCanvas({
-        idea: { title: idea.title, summary: idea.summary, targetMarket: idea.targetMarket },
-        founderProfile,
-        nodes: idea.mindMap.nodes,
-        requiredSkills: idea.requiredSkills || [],
-        validationReport: idea.validationReport,
-        currentCanvas: refineInstruction ? canvas : undefined,
-        refineInstruction,
-        language: lang,
-      });
-
-      onUpdateIdea({
-        ...idea,
-        updatedAt: new Date().toISOString(),
-        leanCanvas: {
-          ...res,
-          generatedAt: new Date().toISOString(),
-        },
-      });
+  const handleGenerate = (refineInstruction?: string) => {
+    if (isBusy) return;
+    clearIdeaError(idea.id);
+    const started = runGenerateLeanCanvas({
+      idea,
+      founderProfile,
+      refineInstruction,
+      lang,
+    });
+    if (started) {
       if (refineInstruction) setRefinePrompt('');
-      notify(t.toast.canvasGenerated);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to generate Lean Canvas.';
-      setError(msg);
-      notify(msg, 'error');
-    } finally {
-      setLoading(false);
+      notify(t.backgroundAi.startedNotice, 'info');
     }
   };
 
   const requestGenerate = (refineInstruction?: string) => {
+    if (isBusy) return;
     if (isPivotOrWeakResult && !skipWeakPrompt && (!canvas || !refineInstruction)) {
       setPendingGenerateInstruction(refineInstruction ?? null);
       return;
@@ -137,18 +123,20 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
   };
 
   const startEditList = (index: string, title: string, key: ListBlockKey, items: string[]) => {
+    if (isBusy) return;
     setEditingBlock({ key, title, index });
     setEditDraft(items.join('\n'));
   };
 
   const startEditString = (index: string, title: string, key: StringBlockKey, value: string) => {
+    if (isBusy) return;
     setEditingBlock({ key, title, index });
     setEditDraft(value);
   };
 
   const saveEdit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canvas || !editingBlock) return;
+    if (!canvas || !editingBlock || isBusy) return;
     const next: LeanCanvasModel = { ...canvas };
     if (
       editingBlock.key === 'uniqueValueProposition' ||
@@ -226,8 +214,9 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
             <InfoButton info={blockInfoMap[key]} tone="subtle" />
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => startEditList(index, title, key, items)}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded min-h-[36px] min-w-[36px] flex items-center justify-center"
+              className="p-1.5 text-slate-400 hover:text-slate-700 disabled:opacity-40 rounded min-h-[36px] min-w-[36px] flex items-center justify-center"
               aria-label={title}
             >
               <Edit3 className="w-3.5 h-3.5" />
@@ -265,8 +254,9 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
             <InfoButton info={blockInfoMap[key]} tone="subtle" />
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => startEditString(index, title, key, value)}
-              className="p-1.5 text-slate-400 hover:text-slate-700 rounded min-h-[36px] min-w-[36px] flex items-center justify-center"
+              className="p-1.5 text-slate-400 hover:text-slate-700 disabled:opacity-40 rounded min-h-[36px] min-w-[36px] flex items-center justify-center"
               aria-label={title}
             >
               <Edit3 className="w-3.5 h-3.5" />
@@ -324,7 +314,7 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
 
           <button
             type="button"
-            disabled={loading}
+            disabled={isBusy}
             onClick={() => requestGenerate()}
             className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors min-h-[44px] sm:min-h-[40px]"
           >
@@ -342,6 +332,18 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
           </button>
         </div>
       </div>
+
+      {isBusy && activeTask && (
+        <div className="mt-6 rounded-xl border border-blue-200 bg-blue-50/75 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-blue-950">
+          <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <p className="font-semibold">{t.backgroundAi.taskLabels[activeTask.kind]}</p>
+            <p className="text-xs text-blue-900/85 mt-0.5 leading-relaxed">
+              {t.backgroundAi.actionsLockedNotice}
+            </p>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4 flex items-start gap-3 text-sm text-red-800">
@@ -384,7 +386,7 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
           </p>
           <button
             type="button"
-            disabled={loading}
+            disabled={isBusy}
             onClick={() => requestGenerate()}
             className="mt-6 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 transition-colors min-h-[44px]"
           >
@@ -413,20 +415,21 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (refinePrompt.trim()) handleGenerate(refinePrompt.trim());
+                if (!isBusy && refinePrompt.trim()) handleGenerate(refinePrompt.trim());
               }}
               className="flex gap-2 w-full lg:w-[400px] shrink-0 min-w-0"
             >
               <input
                 type="text"
+                disabled={isBusy}
                 value={refinePrompt}
                 onChange={(e) => setRefinePrompt(e.target.value)}
                 placeholder={t.canvas.refinePlaceholder}
-                className="flex-1 min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none min-h-[44px] sm:min-h-[40px]"
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none disabled:bg-slate-50 disabled:opacity-60 min-h-[44px] sm:min-h-[40px]"
               />
               <button
                 type="submit"
-                disabled={loading || !refinePrompt.trim()}
+                disabled={isBusy || !refinePrompt.trim()}
                 className="inline-flex items-center justify-center rounded-lg bg-slate-900 px-3.5 text-white hover:bg-slate-800 disabled:opacity-50 transition-colors min-h-[44px] sm:min-h-[40px] min-w-[44px] shrink-0"
                 aria-label={t.canvas.refinePlaceholder}
               >
@@ -552,7 +555,8 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
               <button
                 type="submit"
                 form="edit-canvas-block-form"
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 active:scale-[0.98] transition-all min-h-[48px] md:min-h-[42px]"
+                disabled={isBusy}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50 active:scale-[0.98] transition-all min-h-[48px] md:min-h-[42px]"
               >
                 <Check className="w-4 h-4 shrink-0" />
                 <span>{t.canvas.save}</span>
@@ -617,12 +621,13 @@ export const LeanCanvasView: React.FC<LeanCanvasViewProps> = ({
               )}
               <button
                 type="button"
+                disabled={isBusy}
                 onClick={() => {
                   const inst = pendingGenerateInstruction ?? undefined;
                   setPendingGenerateInstruction(undefined);
                   handleGenerate(inst);
                 }}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber-700 min-h-[44px]"
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 text-xs sm:text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50 min-h-[44px]"
               >
                 <Sparkles className="w-4 h-4 shrink-0" />
                 <span>{t.validation.canvasPromptConfirm}</span>
